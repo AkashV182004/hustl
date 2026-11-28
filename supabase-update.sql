@@ -29,7 +29,7 @@ create table if not exists public.money_budget (
 
 -- An older edit arriving late never overwrites a newer one, and a row can't be moved to someone else.
 create or replace function public.money_before_write()
-returns trigger language plpgsql as $$
+returns trigger language plpgsql set search_path = '' as $$
 begin
   if tg_op = 'UPDATE' then
     if new.updated_at < old.updated_at then
