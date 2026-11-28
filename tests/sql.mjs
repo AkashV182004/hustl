@@ -221,6 +221,30 @@ await alarm(U1, AL, 'Rehearsal', '2026-11-07T19:00:00Z', '2026-11-05T11:00:00Z',
 ok(!!(await as(U1, `select done_at from public.alarms where id = '${AL}'`)).rows[0].done_at, 'dismissing a reminder is saved');
 ok(!!(await alarm(U1, '99999999-9999-4999-8999-999999999999', 'x'.repeat(201), '2026-11-07T19:00:00Z', '2026-11-05T10:00:00Z')).error, 'reminder text is limited to 200 characters');
 
+console.log('\n▶ money: expenses and budget');
+const EX = '77777777-7777-4777-8777-777777777777';
+const spend = (uid, id, amount, cat, note, day, at) => as(uid, `insert into public.expenses (id, user_id, amount, category, note, spent_on, updated_at)
+  values ($1, $2, $3, $4, $5, $6, $7) on conflict (id) do update set amount = excluded.amount, category = excluded.category, note = excluded.note,
+  spent_on = excluded.spent_on, updated_at = excluded.updated_at`, [id, uid, amount, cat, note, day, at]);
+ok(!(await spend(U1, EX, 250.5, 'food', 'Lunch', '2026-11-28', '2026-11-28T10:00:00Z')).error, 'you can save an expense (amount, category, note, day)');
+ok(Number((await as(U1, `select amount from public.expenses where id = '${EX}'`)).rows[0].amount) === 250.5, 'amounts keep their paise');
+ok((await as(U2, `select * from public.expenses`)).rows.length === 0, 'nobody else can see your spending');
+ok(!!(await as(U2, `insert into public.expenses (id, user_id, amount, category, spent_on, updated_at) values (gen_random_uuid(), '${U1}', 5, 'food', '2026-11-28', now())`)).error, "you can't add spending to someone else's account");
+ok((await as(U2, `update public.expenses set amount = 1 where id = '${EX}'`)).affected === 0, "or change theirs");
+await spend(U1, EX, 999, 'food', 'Lunch (old)', '2026-11-28', '2026-11-28T09:00:00Z');
+ok((await as(U1, `select note from public.expenses where id = '${EX}'`)).rows[0].note === 'Lunch', 'an older edit arriving late does not overwrite a newer one');
+for (const [bad, why] of [[[0, 'food'], 'a zero amount'], [[-5, 'food'], 'a negative amount'], [[10000000, 'food'], 'a huge amount'], [[5, 'casino'], 'an unknown category']]) {
+  ok(!!(await spend(U1, '55555555-5555-4555-8555-555555555555', bad[0], bad[1], '', '2026-11-28', '2026-11-28T10:00:00Z')).error, `refuses ${why}`);
+}
+ok(!!(await spend(U1, '55555555-5555-4555-8555-555555555555', 5, 'food', 'x'.repeat(201), '2026-11-28', '2026-11-28T10:00:00Z')).error, 'notes are limited to 200 characters');
+const budget = (uid, monthly, at) => as(uid, `insert into public.money_budget (user_id, monthly, updated_at) values ($1, $2, $3)
+  on conflict (user_id) do update set monthly = excluded.monthly, updated_at = excluded.updated_at`, [uid, monthly, at]);
+ok(!(await budget(U1, 20000, '2026-11-28T10:00:00Z')).error, 'you can set a monthly budget');
+ok((await as(U2, `select * from public.money_budget`)).rows.length === 0, "nobody else can see your budget");
+await budget(U1, 5, '2026-11-28T09:00:00Z');
+ok(Number((await as(U1, `select monthly from public.money_budget`)).rows[0].monthly) === 20000, 'an older budget arriving late does not overwrite a newer one');
+ok(!!(await budget(U1, -1, '2026-11-28T11:00:00Z')).error, 'a negative budget is refused');
+
 console.log('\n▶ push: devices for notifications');
 const EP = 'https://fcm.googleapis.com/fcm/send/device-1';
 ok(!!(await as(null, `select public.save_push_subscription('${EP}', 'k', 'a', 'UTC', 'x')`)).error, 'signed-out visitors cannot register a device');
@@ -267,7 +291,7 @@ await as(U2, `delete from public.follows where follower_id = '${U2}' and followe
 ok((await as(U1, `delete from storage.objects where name = '${U1}/${U2}/a.jpg'`)).affected === 1, 'you can delete your own photo, even after an unfollow');
 
 const pub = (await db.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1`)).rows.map(r => r.tablename);
-ok(['alarms', 'completion_log', 'messages', 'notes', 'tasks'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms and messages send live updates');
+ok(['alarms', 'completion_log', 'expenses', 'messages', 'money_budget', 'notes', 'tasks'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

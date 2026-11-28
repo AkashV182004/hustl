@@ -126,6 +126,16 @@ Everything is saved on the device first and synced to your other devices (priori
 `supabase-update.sql` on projects set up before version 2.4; until then they stay on the device).
 Your vinyl streak record, stats and 7-day meter sit below the page.
 
+## Money (the expense tracker tab)
+Track what you spend each month, in rupees.
+- **Add an expense:** amount, category (Food, Groceries, Travel, Shopping, Bills, Fun, Health, Study, Other), an optional
+  note and the day (today by default; past days allowed, future days not). Tap an expense to edit it; ✕ deletes it, with Undo.
+- **Each month:** the total spent, today (or the biggest day for past months), the average per day, spending by category
+  (biggest first, with its share), and a day-by-day list. ‹ › moves between months.
+- **Monthly budget:** set one amount; a bar shows how much is left, turns yellow from 80% and red when you go over.
+- Saved on the device first (works offline and signed out), synced to your account and other devices when signed in
+  (`expenses` and `money_budget` tables in `supabase.sql`; only you can see yours). Included in Backup / Restore.
+
 ## Hustl AI (the AI tab)
 An assistant powered by **Google Gemini** (`gemini-3.8-flash`). It sees your tasks and reminders and can add tasks,
 daily tasks and top priorities, tick things off, and set or remove reminders with alarms; every change shows as a card.

@@ -38,6 +38,7 @@
           in(col, vals) { q.filters.push(['in', col, vals]); return b; },
           order(col, opts) { q.order = { col, ascending: !(opts && opts.ascending === false) }; return b; },
           limit(n) { q.limit = n; return b; },
+          range(from, to) { q.range = [from, to]; return b; },
           upsert(rows) { q.op = 'upsert'; q.rows = rows; return b; },
           insert(row) { q.op = 'insert'; q.row = row; return b; },
           update(values) { q.op = 'update'; q.values = values; return b; },

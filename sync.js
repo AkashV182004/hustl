@@ -27,7 +27,7 @@
   let debounce = null;
   // Set when the database doesn't have the Daily Track additions yet (supabase-update.sql not run):
   // priorities and notes then stay on this device, and everything else keeps syncing.
-  let noNotesTable = false, noAlarmsTable = false;
+  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
   const OPTIONAL_COLS = ['priority', 'daily', 'day'];
   const missingCols = new Set();
@@ -195,6 +195,39 @@
         }
       }
 
+      // 6) Money: expenses and the monthly budget, newer side wins, both ways.
+      if (!noMoneyTables) {
+        const rows = [];
+        for (let from = 0; ; from += 1000) {   // in pages: the server returns at most 1000 rows at a time
+          const { data, error } = await sb.from('expenses').select('id,amount,category,note,spent_on,deleted,updated_at')
+            .order('id', { ascending: true }).range(from, from + 999);
+          if (error && missingTable(error)) { noMoneyTables = true; break; }
+          if (error) throw error;
+          rows.push(...data);
+          if (data.length < 1000) break;
+        }
+        if (!noMoneyTables) {
+          await H.mergeExpenses(rows);
+          const remote = Object.fromEntries(rows.map(r => [r.id, iso(r.updated_at)]));
+          const up = H.state.expenses.filter(e => !remote[e.id] || e.updated_at > remote[e.id])
+            .map(e => ({ id: e.id, user_id: uid, amount: e.amount, category: e.category, note: e.note, spent_on: e.spent_on, deleted: !!e.deleted, updated_at: e.updated_at }));
+          for (let i = 0; i < up.length; i += PAGE) {
+            const { error } = await sb.from('expenses').upsert(up.slice(i, i + PAGE), { onConflict: 'id' });
+            if (error) throw error;
+          }
+          const { data: bRows, error: bErr } = await sb.from('money_budget').select('monthly,updated_at');
+          if (bErr && !missingTable(bErr)) throw bErr;
+          if (!bErr) {
+            if (bRows[0]) await H.mergeBudget(bRows[0]);
+            const b = H.state.budget;
+            if (b.updated_at && (!bRows[0] || b.updated_at > iso(bRows[0].updated_at))) {
+              const { error } = await sb.from('money_budget').upsert({ user_id: uid, monthly: b.monthly, updated_at: b.updated_at }, { onConflict: 'user_id' });
+              if (error) throw error;
+            }
+          }
+        }
+      }
+
       if (cursor) await H.store.set(cursorKey, cursor);
       lastSync = new Date().toISOString();
       await H.store.set('lastSync', lastSync);
@@ -276,10 +309,12 @@
     const onLog = ({ new: r }) => { if (!r || (H.state.log[r.day] || 0) < r.count) schedule(150); };
     const onNote = ({ new: r }) => { const n = r && H.state.notes[r.kind]; if (!n || iso(r.updated_at) !== n.updated_at) schedule(150); };
     const onAlarm = ({ new: r }) => { const a = r && H.state.alarms.find(x => x.id === r.id); if (!a || iso(r.updated_at) !== a.updated_at) schedule(150); };
+    const onExpense = ({ new: r }) => { const e = r && H.state.expenses.find(x => x.id === r.id); if (!e || iso(r.updated_at) !== e.updated_at) schedule(150); };
+    const onBudget = ({ new: r }) => { if (!r || iso(r.updated_at) !== H.state.budget.updated_at) schedule(150); };
     // One channel per table: if a table isn't set up for live updates yet, Supabase refuses that channel
     // only, and the others keep working (the 60-second refresh covers the rest).
     const caughtUp = status => { if (status === 'SUBSCRIBED' && (!lastSync || Date.now() - Date.parse(lastSync) > 5000)) schedule(150); };
-    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm]].map(([table, fn]) =>
+    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget]].map(([table, fn]) =>
       sb.channel(`hustl-${table}-${session.user.id}`)
         .on('postgres_changes', { event: '*', schema: 'public', table, filter }, fn)
         .subscribe(caughtUp));
@@ -384,7 +419,7 @@
     // Queue every local change.
     H.on((type, detail) => {
       if (type === 'tasks') { detail.forEach(t => outbox.add(t.id)); saveOutbox(); updateAir(); schedule(); }
-      else if (type === 'log' || type === 'notes' || type === 'alarms') schedule();
+      else if (type === 'log' || type === 'notes' || type === 'alarms' || type === 'expenses' || type === 'budget') schedule();
     });
 
     if (cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase) {

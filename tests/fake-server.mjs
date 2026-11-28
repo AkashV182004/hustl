@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -147,6 +147,41 @@ export function createFakeServer() {
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;   // last write wins
           db.alarms.set(r.id, { ...r });
           emit('alarms', 'UPDATE', db.alarms.get(r.id));
+        }
+        return { data: null };
+      }
+    }
+    // Money: expenses and the monthly budget (supabase.sql "expenses" / "money_budget")
+    if (table === 'expenses') {
+      if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.expenses' in the schema cache" } };
+      if (p.op === 'select') {
+        const all = [...db.expenses.values()].filter(r => r.user_id === uid).sort((x, y) => (x.id < y.id ? -1 : 1))
+          .map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at) }));
+        return { data: p.range ? all.slice(p.range[0], p.range[1] + 1).slice(0, 1000) : all.slice(0, 1000) };   // like the server: 1000 rows at most
+      }
+      if (p.op === 'upsert') {
+        for (const r of [].concat(p.rows)) {
+          const ex = db.expenses.get(r.id);
+          if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
+          if (!(r.amount > 0 && r.amount < 10000000) || (r.note || '').length > 200 || !/^\d{4}-\d{2}-\d{2}$/.test(r.spent_on)
+            || !['food', 'groceries', 'transport', 'shopping', 'bills', 'fun', 'health', 'study', 'other'].includes(r.category)) return { error: { code: '23514', message: 'check constraint' } };
+          if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;   // last write wins
+          db.expenses.set(r.id, { ...r });
+          emit('expenses', 'UPDATE', db.expenses.get(r.id));
+        }
+        return { data: null };
+      }
+    }
+    if (table === 'money_budget') {
+      if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.money_budget' in the schema cache" } };
+      if (p.op === 'select') { const b = db.budgets.get(uid); return { data: b ? [{ monthly: b.monthly, updated_at: pg(b.updated_at) }] : [] }; }
+      if (p.op === 'upsert') {
+        for (const r of [].concat(p.rows)) {
+          if (r.user_id !== uid) return rls;
+          const ex = db.budgets.get(uid);
+          if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
+          db.budgets.set(uid, { ...r });
+          emit('money_budget', 'UPDATE', db.budgets.get(uid));
         }
         return { data: null };
       }

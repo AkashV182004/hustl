@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.11.0">
+  <link rel="stylesheet" href="styles.css?v=2.12.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -63,6 +63,10 @@
       <button class="radio-key" data-screen="ai">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.9 4.9 4.9 1.9-4.9 1.9-1.9 4.9-1.9-4.9-4.9-1.9 4.9-1.9z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg>
         <span>AI</span>
+      </button>
+      <button class="radio-key" data-screen="money">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14.5A1.5 1.5 0 0 1 20 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><path d="M4 8l11.5-3.5V8"/><path d="M20 11.5h-3.5a2 2 0 0 0 0 4H20"/></svg>
+        <span>Money</span>
       </button>
       <button class="radio-key" data-screen="settings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg>
@@ -381,6 +385,65 @@
       </section>
 
       <!-- ============ SETTINGS ============ -->
+      <!-- ============ MONEY: the expense tracker ============ -->
+      <section id="screen-money" class="screen money-screen" aria-label="Money" hidden>
+        <div class="screen-head">
+          <h2 class="section-title">Money</h2>
+          <div class="month-pick">
+            <button class="icon-plain" type="button" id="moneyPrev" aria-label="Previous month">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg>
+            </button>
+            <span id="moneyMonth" aria-live="polite"></span>
+            <button class="icon-plain" type="button" id="moneyNext" aria-label="Next month">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5L16 12l-6.5 6.5"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="panel money-summary">
+          <p class="money-label">Spent in <span id="moneyMonthName"></span></p>
+          <p class="money-total" id="moneyTotal">₹0</p>
+          <div class="money-bar" id="moneyBar" hidden><span id="moneyBarFill"></span></div>
+          <p class="money-budget-line" id="moneyBudgetLine" hidden></p>
+          <div class="money-stats">
+            <div><b id="moneyToday">₹0</b><span id="moneyTodayLabel">Today</span></div>
+            <div><b id="moneyAvg">₹0</b><span>Per day</span></div>
+            <div><b id="moneyCount">0</b><span>Expenses</span></div>
+          </div>
+          <button class="linkish" type="button" id="moneyBudgetBtn">Set a monthly budget</button>
+        </div>
+
+        <form class="panel money-add" id="moneyForm" novalidate>
+          <h3 id="moneyFormTitle">Add an expense</h3>
+          <label class="sr-only" for="moneyAmount">Amount in rupees</label>
+          <div class="money-amount"><span aria-hidden="true">₹</span><input id="moneyAmount" class="field" type="text" inputmode="decimal" autocomplete="off" maxlength="14" placeholder="0" enterkeyhint="done"></div>
+          <div class="money-cats" id="moneyCats" role="radiogroup" aria-label="Category"></div>
+          <div class="field-row">
+            <label class="sr-only" for="moneyNote">What was it?</label>
+            <input id="moneyNote" class="field" type="text" maxlength="200" autocomplete="off" placeholder="What was it? (optional)">
+            <label class="sr-only" for="moneyDate">Date</label>
+            <input id="moneyDate" class="field money-date" type="date">
+          </div>
+          <p class="dlg-msg" id="moneyMsg" role="alert"></p>
+          <div class="row end">
+            <button class="btn ghost" type="button" id="moneyCancel" hidden>Cancel</button>
+            <button class="btn" type="submit" id="moneySave">Add expense</button>
+          </div>
+        </form>
+
+        <div class="panel" id="moneyBreakdownPanel" hidden>
+          <h3>By category</h3>
+          <ul class="money-breakdown" id="moneyBreakdown"></ul>
+        </div>
+
+        <div class="panel">
+          <h3>Spending</h3>
+          <ol class="money-list" id="moneyList"></ol>
+          <p class="note" id="moneyEmpty">Nothing spent in this month yet.</p>
+        </div>
+        <p class="note money-foot">Saved on this phone and synced to your account when you’re signed in. Only you can see it.</p>
+      </section>
+
       <section id="screen-settings" class="screen settings" aria-label="Settings" hidden>
         <h2 class="section-title">Settings</h2>
 
@@ -542,6 +605,21 @@
     </div>
   </dialog>
 
+  <!-- Money: monthly budget -->
+  <dialog class="dlg" id="budgetDlg" aria-labelledby="budgetTitle">
+    <form id="budgetForm" novalidate>
+      <h3 id="budgetTitle">Monthly budget</h3>
+      <p class="note">The most you want to spend each month. You’ll see how much is left, and a warning when you get close. Enter 0 for no budget.</p>
+      <label class="sr-only" for="budgetAmount">Monthly budget in rupees</label>
+      <div class="money-amount"><span aria-hidden="true">₹</span><input id="budgetAmount" class="field" type="text" inputmode="decimal" autocomplete="off" maxlength="14" placeholder="0"></div>
+      <p class="dlg-msg" id="budgetMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="budgetCancel">Cancel</button>
+        <button class="btn" type="submit" id="budgetSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- A photo, full screen -->
   <dialog class="photo-view" id="photoView" aria-label="Photo">
     <img id="photoViewImg" alt="">
@@ -587,12 +665,13 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.11.0"></script>
+  <script src="config.js?v=2.12.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.11.0" defer></script>
-  <script src="sync.js?v=2.11.0" defer></script>
-  <script src="chat.js?v=2.11.0" defer></script>
-  <script src="ai.js?v=2.11.0" defer></script>
-  <script src="lock.js?v=2.11.0" defer></script>
+  <script src="app.js?v=2.12.0" defer></script>
+  <script src="sync.js?v=2.12.0" defer></script>
+  <script src="chat.js?v=2.12.0" defer></script>
+  <script src="ai.js?v=2.12.0" defer></script>
+  <script src="money.js?v=2.12.0" defer></script>
+  <script src="lock.js?v=2.12.0" defer></script>
 </body>
 </html>

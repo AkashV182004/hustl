@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.11.0';
+  const APP_VERSION = '2.12.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -92,6 +92,8 @@
     filter: 'active',
     notes: { notes: { body: '', updated_at: null }, reminders: { body: '', updated_at: null } },  // Daily Track text boxes
     alarms: [],         // Important Reminders with a date & time: { id, text, due_at, done_at, deleted, updated_at }
+    expenses: [],       // Money tab: { id, amount, category, note, spent_on: 'YYYY-MM-DD', deleted, updated_at }
+    budget: { monthly: 0, updated_at: null },   // monthly spending budget (0 = none)
   };
   const PRIORITY_MAX = 6;   // Top Priorities has six lines
   const NOTE_KINDS = ['notes', 'reminders'];
@@ -276,6 +278,87 @@
       }
     }
     return changed;
+  }
+
+  /* ---------------- Money: the expense tracker ---------------- */
+  // Spending, saved on this device first and synced like reminders (last write wins by updated_at).
+  const EXPENSE_CATS = ['food', 'groceries', 'transport', 'shopping', 'bills', 'fun', 'health', 'study', 'other'];
+  const MAX_AMOUNT = 9999999.99;
+  const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const saveExpenses = () => store.set('expenses', state.expenses);
+  const saveBudget = () => store.set('budget', state.budget);
+  const money = v => Math.round(Number(v) * 100) / 100;
+  // An amount typed by a person ("1,250.50", "₹ 80") → a number, or NaN.
+  const parseAmount = v => (typeof v === 'number' ? v : Number(String(v ?? '').replace(/[₹,\s]/g, '')));
+  function checkExpense({ amount, category, note, spent_on }) {
+    const a = money(parseAmount(amount));
+    if (!isFinite(a) || a <= 0) return { error: 'Enter how much you spent.' };
+    if (a > MAX_AMOUNT) return { error: 'That amount is too large.' };
+    const day = String(spent_on || dayKey());
+    if (!DAY_RE.test(day) || isNaN(Date.parse(day))) return { error: 'Pick a date.' };
+    if (day > dayKey()) return { error: 'That date is in the future.' };
+    return { ok: { amount: a, category: EXPENSE_CATS.includes(category) ? category : 'other',
+      note: String(note || '').trim().replace(/\s+/g, ' ').slice(0, 200), spent_on: day } };
+  }
+  async function addExpense(input = {}) {
+    const c = checkExpense(input);
+    if (c.error) return c;
+    const e = { id: uuid(), ...c.ok, deleted: false, updated_at: nowISO() };
+    state.expenses.push(e);
+    await saveExpenses();
+    emit('expenses', [e]);
+    return { expense: e };
+  }
+  async function changeExpense(id, changes = {}) {
+    const e = state.expenses.find(x => x.id === id);
+    if (!e) return { error: 'That expense is gone.' };
+    if (!('deleted' in changes) || Object.keys(changes).length > 1) {
+      const c = checkExpense({ ...e, ...changes });
+      if (c.error) return c;
+      Object.assign(e, c.ok);
+    }
+    if ('deleted' in changes) e.deleted = !!changes.deleted;
+    e.updated_at = nowISO();
+    await saveExpenses();
+    emit('expenses', [e]);
+    return { expense: e };
+  }
+  const deleteExpense = id => changeExpense(id, { deleted: true });
+  const restoreExpense = id => changeExpense(id, { deleted: false });
+  /** Expenses from another device (or a backup): last write wins by updated_at. */
+  async function mergeExpenses(rows = []) {
+    const byId = new Map(state.expenses.map(e => [e.id, e]));
+    let changed = false;
+    for (const r of rows) {
+      if (!r || typeof r.id !== 'string' || !r.updated_at) continue;
+      const a = money(r.amount), day = String(r.spent_on || '').slice(0, 10);
+      if (!isFinite(a) || a <= 0 || a > MAX_AMOUNT || !DAY_RE.test(day)) continue;
+      const clean = { id: r.id, amount: a, category: EXPENSE_CATS.includes(r.category) ? r.category : 'other',
+        note: String(r.note || '').slice(0, 200), spent_on: day, deleted: !!r.deleted, updated_at: new Date(r.updated_at).toISOString() };
+      const local = byId.get(clean.id);
+      if (!local) { state.expenses.push(clean); byId.set(clean.id, clean); changed = true; }
+      else if (clean.updated_at > local.updated_at) { Object.assign(local, clean); changed = true; }
+    }
+    if (changed) { await saveExpenses(); emit('expenses-merged', null); }
+    return changed;
+  }
+  async function setBudget(monthly) {
+    const m = money(parseAmount(monthly || 0));
+    if (!isFinite(m) || m < 0) return { error: 'Enter an amount, or 0 for no budget.' };
+    if (m > MAX_AMOUNT) return { error: 'That amount is too large.' };
+    state.budget = { monthly: m, updated_at: nowISO() };
+    await saveBudget();
+    emit('budget', state.budget);
+    return { budget: state.budget };
+  }
+  async function mergeBudget(row) {
+    if (!row || !row.updated_at) return false;
+    const m = money(row.monthly), at = new Date(row.updated_at).toISOString();
+    if (!isFinite(m) || m < 0 || (state.budget.updated_at && at <= state.budget.updated_at)) return false;
+    state.budget = { monthly: m, updated_at: at };
+    await saveBudget();
+    emit('budget-merged', null);
+    return true;
   }
 
   // Check for due alarms now, then again when the next one is due (at least every minute).
@@ -755,7 +838,7 @@
   // Back (Android button / gesture) works like an app: Chats or Settings → back to the to-do list.
   let screenPushed = false;
   function showScreen(name, { nav = false } = {}) {
-    if (!['tasks', 'chats', 'ai', 'settings'].includes(name)) name = 'tasks';
+    if (!['tasks', 'chats', 'ai', 'money', 'settings'].includes(name)) name = 'tasks';
     if (nav && name === 'tasks' && screenPushed && history.state && history.state.screen) { screenPushed = false; history.back(); return; }
     if (nav && name !== 'tasks' && !screenPushed && location.hash !== '#' + name) {
       history.pushState({ screen: name }, '', '#' + name);
@@ -773,7 +856,8 @@
 
   /* ---------------- Backup ---------------- */
   function exportJSON() {
-    const data = { app: 'hustl', version: 2, exported_at: nowISO(), tasks: state.tasks, log: state.log, notes: state.notes, alarms: state.alarms };
+    const data = { app: 'hustl', version: 2, exported_at: nowISO(), tasks: state.tasks, log: state.log, notes: state.notes, alarms: state.alarms,
+      expenses: state.expenses, budget: state.budget };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `hustl-backup-${dayKey()}.json`;
@@ -789,6 +873,8 @@
       if (!data || !Array.isArray(data.tasks) || typeof data.log !== 'object') throw new Error('bad');
       const r = await mergeData(data);
       if (Array.isArray(data.alarms)) await mergeAlarms(data.alarms);
+      if (Array.isArray(data.expenses)) await mergeExpenses(data.expenses);
+      if (data.budget && typeof data.budget === 'object') await mergeBudget(data.budget);
       if (data.notes && typeof data.notes === 'object') await mergeNotes(NOTE_KINDS.map(kind => ({ kind, ...(data.notes[kind] || {}) })));
       toast(`Imported ${r.tasks} task${r.tasks === 1 ? '' : 's'} 🎶`);
     } catch { toast("Couldn't read that backup file."); }
@@ -1133,6 +1219,9 @@
     if (notes) NOTE_KINDS.forEach(k => { if (notes[k] && typeof notes[k].body === 'string') state.notes[k] = notes[k]; });
     const [alarms, rungList] = await Promise.all([store.get('alarms', []), store.get('alarmsRung', [])]);
     state.alarms = Array.isArray(alarms) ? alarms : [];
+    const [expenses, budget] = await Promise.all([store.get('expenses', []), store.get('budget', null)]);
+    state.expenses = Array.isArray(expenses) ? expenses : [];
+    if (budget && typeof budget.monthly === 'number') state.budget = budget;
     rung = new Set(Array.isArray(rungList) ? rungList : []);
     if (settings) Object.assign(state.settings, settings);
     else { try { const t = localStorage.getItem('hustl:theme'); if (t) state.settings.theme = t; } catch {} }
@@ -1160,6 +1249,7 @@
   window.Hustl = {
     version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, deleteAlarm, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
+    EXPENSE_CATS, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount,
     on: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     ready: new Promise(res => addEventListener('hustl:ready', res, { once: true })),
   };

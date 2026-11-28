@@ -1,7 +1,72 @@
--- Hustl update 2.9 (Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
--- Adds: daily tasks; "Important Reminders" with a date and time (alarms), synced between your devices; the device list for
--- notifications that arrive even when Hustl is closed; and live updates for tasks and the streak.
+-- Hustl update 2.12 (the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
+-- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
+
+-- ---------------------------------------------------------------------
+-- MONEY — the expense tracker: what you spent (amount, category, note, day) and your monthly budget.
+-- Synced like reminders: last write wins by updated_at. Only you can see or change yours.
+-- ---------------------------------------------------------------------
+create table if not exists public.expenses (
+  id                uuid primary key,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  amount            numeric(12, 2) not null check (amount > 0 and amount < 10000000),
+  category          text not null check (category in ('food', 'groceries', 'transport', 'shopping', 'bills', 'fun', 'health', 'study', 'other')),
+  note              text not null default '' check (char_length(note) <= 200),
+  spent_on          date not null,
+  deleted           boolean not null default false,
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+create index if not exists expenses_user_day_idx on public.expenses (user_id, spent_on);
+
+create table if not exists public.money_budget (
+  user_id           uuid primary key default auth.uid() references auth.users (id) on delete cascade,
+  monthly           numeric(12, 2) not null default 0 check (monthly >= 0 and monthly < 10000000),
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+
+-- An older edit arriving late never overwrites a newer one, and a row can't be moved to someone else.
+create or replace function public.money_before_write()
+returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' then
+    if new.updated_at < old.updated_at then
+      return null;
+    end if;
+    new.user_id := old.user_id;
+  end if;
+  new.server_updated_at := clock_timestamp();
+  return new;
+end $$;
+drop trigger if exists expenses_before_write on public.expenses;
+create trigger expenses_before_write before insert or update on public.expenses
+  for each row execute function public.money_before_write();
+drop trigger if exists money_budget_before_write on public.money_budget;
+create trigger money_budget_before_write before insert or update on public.money_budget
+  for each row execute function public.money_before_write();
+
+alter table public.expenses enable row level security;
+drop policy if exists "expenses: own rows" on public.expenses;
+create policy "expenses: own rows" on public.expenses for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+alter table public.money_budget enable row level security;
+drop policy if exists "money_budget: own row" on public.money_budget;
+create policy "money_budget: own row" on public.money_budget for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'expenses') then
+    alter publication supabase_realtime add table public.expenses;
+  end if;
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'money_budget') then
+    alter publication supabase_realtime add table public.money_budget;
+  end if;
+end $$;
+
 
 
 -- Daily tasks: a daily task comes back every day until removed; any other task belongs to one day
