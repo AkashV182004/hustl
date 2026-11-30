@@ -12,6 +12,12 @@ Deno.serve(req => handle(req, {
   env: { GEMINI_API_KEY: env('GEMINI_API_KEY'), GEMINI_MODELS: env('GEMINI_MODELS'), DAILY_LIMIT: env('AI_DAILY_LIMIT') },
   fetch: (url: string, init: RequestInit) => fetch(url, init),
   async userFromToken(jwt: string) { const { data } = await sb.auth.getUser(jwt); return data?.user ?? null; },
+  // has this person said they are 18 or over? null = couldn't check
+  async isAdult(userId: string) {
+    const { data, error } = await sb.from('ai_age').select('adult').eq('user_id', userId).maybeSingle();
+    if (error) { console.error('ai_age', error.message); return null; }
+    return data?.adult === true;
+  },
   // counts one message; null when today's limit is already used up
   async takeMessage(userId: string, limit: number) {
     const { data, error } = await sb.rpc('ai_take_message', { p_user: userId, p_limit: limit });

@@ -2,12 +2,15 @@
 //
 //   POST {"type":"due"}    — from the database's schedule (every 30 s), with the x-cron-secret header:
 //                            push every reminder that has just come due to all of its owner's devices,
-//                            and the morning summaries whose time has come.
+//                            the morning summaries whose time has come, new chat messages and report alerts.
 //   POST {"type":"added", "alarm_id", "endpoint"} — from the app, signed in: tell the owner's other devices
 //                            that a reminder was added (the device that added it is left out).
 //
+//   POST {"type":"message"} — from the app, signed in, right after sending a chat message: notify the friend now
+//                            (the 30-second run is the backstop).
+//
 // ctx = { db, send(subscription, message), env: { CRON_SECRET }, now() }
-// db  = { claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
+// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
 //         userFromToken(jwt), alarmFor(id, userId) }
 
 export const CORS = {
@@ -73,6 +76,35 @@ export async function sendSummaries(ctx) {
   return sent;
 }
 
+// One notification per friend, however many messages: the newest, and how many there are.
+export function chatMessages(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = `${r.recipient_id}:${r.sender_id}`;
+    groups.set(k, { ...r, n: (groups.get(k)?.n || 0) + 1 });
+  }
+  return [...groups.values()].map(g => {
+    const said = g.photo && !g.body ? '📷 Photo' : String(g.body || '').replace(/\s+/g, ' ').trim();
+    const text = !g.preview ? (g.n > 1 ? `${g.n} new messages` : 'New message') : (g.n > 1 ? `${g.n} new messages: ` : '') + (said.length > 140 ? said.slice(0, 139) + '…' : said);
+    return { to: g.recipient_id, message: { kind: 'chat', title: g.sender_name, body: text, tag: 'chat-' + g.sender_id, chat: g.sender_id } };
+  });
+}
+export async function sendMessages(ctx, sender = null) {
+  let sent = 0;
+  for (const m of chatMessages(await ctx.db.claimMessages(sender))) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(m.to), m.message);
+  return sent;
+}
+
+const REASONS = { spam: 'spam or scam', harassment: 'bullying or harassment', inappropriate: 'inappropriate content', impersonation: 'pretending to be someone', other: 'something else' };
+export async function sendReportAlerts(ctx) {
+  let sent = 0;
+  for (const r of await ctx.db.claimReports()) {
+    const body = r.reports > 1 ? `${r.reports} new reports to look at` : `For ${REASONS[r.reason] || 'something'}. Open Settings to read it.`;
+    sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(r.user_id), { kind: 'report', title: '⚑ New report', body, tag: 'report' });
+  }
+  return sent;
+}
+
 export async function handle(req, ctx) {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
@@ -81,8 +113,12 @@ export async function handle(req, ctx) {
 
   if (body.type === 'due') {
     if (!ctx.env.CRON_SECRET || req.headers.get('x-cron-secret') !== ctx.env.CRON_SECRET) return json({ error: 'forbidden' }, 403);
+    const extra = async (name, work) => { try { return await work(); } catch (e) { console.error(name, e && (e.message || e)); return null; } };   // never holds up reminders
+    await extra('advance', () => ctx.db.advanceAlarms());     // repeating reminders nobody dismissed come round again
     const out = await sendDue(ctx);
-    try { out.summaries = await sendSummaries(ctx); } catch (e) { console.error('summaries', e && e.message); }   // never holds up reminders
+    out.summaries = await extra('summaries', () => sendSummaries(ctx));
+    out.messages = await extra('messages', () => sendMessages(ctx));
+    out.reports = await extra('reports', () => sendReportAlerts(ctx));
     return json(out);
   }
 
@@ -96,6 +132,13 @@ export async function handle(req, ctx) {
     const subs = (await ctx.db.subscriptionsFor(user.id)).filter(s => s.endpoint !== body.endpoint);
     const sent = await pushToAll(ctx, subs, { kind: 'added', title: '⏰ New reminder', body: `${a.text}\n{when}`, due_at: a.due_at, tag: 'alarm-new-' + a.id, alarm: a.id });
     return json({ sent });
+  }
+
+  if (body.type === 'message') {
+    const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const user = token ? await ctx.db.userFromToken(token) : null;
+    if (!user) return json({ error: 'sign in first' }, 401);
+    return json({ sent: await sendMessages(ctx, user.id) });   // only this person's own messages
   }
 
   return json({ error: 'unknown type' }, 400);

@@ -72,6 +72,19 @@ const added = await probe2.evaluate(async () => (await (await navigator.serviceW
 ok(added.length === 1 && added[0].title === '⏰ New reminder' && added[0].actions === 0, '"New reminder" from another device shows too (no buttons needed)');
 await probe2.close();
 
+console.log('\n▶ a chat message and a report');
+await push({ kind: 'chat', title: 'Maya', body: 'Are you coming?', tag: 'chat-u2', chat: 'u2' });
+await new Promise(r => setTimeout(r, 400));
+await push({ kind: 'chat', title: 'Maya', body: '2 new messages: Hello?', tag: 'chat-u2', chat: 'u2' });
+await push({ kind: 'report', title: '⚑ New report', body: 'For spam', tag: 'report' });
+await new Promise(r => setTimeout(r, 600));
+const probe3 = await open();
+const chatN = await probe3.evaluate(async () => (await (await navigator.serviceWorker.getRegistration('./')).getNotifications()).map(n => ({ title: n.title, body: n.body, tag: n.tag, data: n.data, sticky: n.requireInteraction, actions: (n.actions || []).length })));
+const c1 = chatN.filter(n => n.tag === 'chat-u2');
+ok(c1.length === 1 && c1[0].title === 'Maya' && c1[0].body === '2 new messages: Hello?' && c1[0].data.chat === 'u2' && c1[0].data.kind === 'chat' && !c1[0].sticky && !c1[0].actions, 'a new message shows, and the next one from the same friend replaces it');
+ok(chatN.some(n => n.tag === 'report' && n.data.kind === 'report'), 'and a report alert');
+await probe3.close();
+
 console.log('\n▶ Done tapped on the notification while Hustl was closed');
 page = await open(`${base}?alarm=${id}&do=done#tasks`);
 ok(await page.waitForFunction(i => !!window.Hustl.state.alarms.find(a => a.id === i)?.done_at, id, { timeout: 5000 }).then(() => true, () => false), 'Hustl opens and marks the reminder done');

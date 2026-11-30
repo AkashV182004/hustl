@@ -126,6 +126,14 @@ Everything is saved on the device first and synced to your other devices (priori
 `supabase-update.sql` on projects set up before version 2.4; until then they stay on the device).
 Your vinyl streak record, stats and 7-day meter sit below the page.
 
+## Notifications
+The `push` function runs every 30 seconds (and right after a chat message) and sends: reminders due (repeating ones move on by
+themselves, `advance_repeating_alarms`), morning summaries, new chat messages (`claim_message_pushes`; each person's choices are in
+`notify_prefs`), and report alerts for admins. Make yourself an admin once, in the SQL Editor:
+`insert into public.admins select id from auth.users where email = 'your_username@hustl.invalid' on conflict do nothing;`
+Admins also see the reports in Settings. Hustl AI asks each account once for its month and year of birth; only adult yes/no is
+kept (`ai_age`), and the `ai` function refuses without a yes.
+
 ## Chat safety and privacy
 - In a chat, ⋮ → **Block** ends the follow both ways; neither can find, follow or message the other until **Unblock** (bottom of
   Chats). The blocked person isn't told. ⋮ → **Report** sends a reason, an optional note and, if ticked, the last 30 messages,

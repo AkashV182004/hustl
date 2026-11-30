@@ -9,7 +9,7 @@
 // actions out on the device (so they work with its offline storage and sync) and shows each one as a card.
 // History is sent back as plain text, so no function-call state has to survive between turns.
 //
-// ctx = { env: { GEMINI_API_KEY, GEMINI_MODELS, DAILY_LIMIT }, fetch, sleep(ms), now(), userFromToken(jwt), takeMessage(userId, limit) → count | null }
+// ctx = { env: { GEMINI_API_KEY, GEMINI_MODELS, DAILY_LIMIT }, fetch, sleep(ms), now(), userFromToken(jwt), isAdult(userId) → true | false | null (unknown), takeMessage(userId, limit) → count | null }
 
 export const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -66,7 +66,9 @@ export const TOOLS = [
   { name: 'add_reminder', description: 'Set a reminder with an alarm in "Important Reminders". It rings and notifies at due_at, even when the app is closed.',
     parametersJsonSchema: { type: 'object', properties: {
       text: { type: 'string', description: 'What to remind them about (max 200 characters).' },
-      due_at: { type: 'string', description: 'When, as an ISO 8601 date-time WITH the person’s UTC offset, e.g. 2026-11-06T18:00:00+05:30. Must be in the future.' } },
+      due_at: { type: 'string', description: 'When (for a repeat, the first time), as an ISO 8601 date-time WITH the person’s UTC offset, e.g. 2026-11-06T18:00:00+05:30. Must be in the future.' },
+      repeat: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: 'Only when they want it again and again.' },
+      weekdays: { type: 'array', items: { type: 'string', enum: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] }, description: 'With repeat "week": which days.' } },
       required: ['text', 'due_at'] } },
   { name: 'delete_reminder', description: 'Remove a reminder. Only when the person clearly asks.',
     parametersJsonSchema: { type: 'object', properties: { reminder_id: { type: 'string' } }, required: ['reminder_id'] } },
@@ -113,7 +115,7 @@ export function systemPrompt(context = {}) {
   const tasks = (Array.isArray(context.tasks) ? context.tasks : []).slice(0, MAX_ITEMS).map(t => ({
     id: clip(t.id, 64), text: clip(t.text, 200), done_today: !!t.done, daily: !!t.daily, priority: !!t.priority, when: clip(t.when, 40) || undefined }));
   const reminders = (Array.isArray(context.reminders) ? context.reminders : []).slice(0, MAX_ITEMS).map(r => ({
-    id: clip(r.id, 64), text: clip(r.text, 200), due_at: clip(r.due_at, 40), done: !!r.done }));
+    id: clip(r.id, 64), text: clip(r.text, 200), due_at: clip(r.due_at, 40), done: !!r.done, repeats: clip(r.repeats, 40) || undefined }));
   return [
     'You are Hustl AI, the assistant inside Hustl, a to-do app people use on their phones.',
     'Help them plan their day, stay on track and keep their lists up to date. Be warm, brief and practical:',
@@ -197,6 +199,11 @@ export async function handle(req, ctx) {
   catch { return json({ error: 'bad_image', message: 'That photo couldn’t be read. Try another one (JPEG or PNG).' }, 400); }
   const hasPhoto = !!body.image;
   if (!req_.contents.length) return json({ error: 'bad_request', message: 'Say something first.' }, 400);
+
+  // Google's terms: adults only. The app asks once; without a yes nothing is sent on.
+  const adult = await ctx.isAdult(user.id);
+  if (adult === null) return json({ error: 'try_again', message: 'Hustl AI couldn’t check your account. Please try again.' }, 503);
+  if (!adult) return json({ error: 'age', message: 'Hustl AI is for people aged 18 and over. Update Hustl and confirm your age in the AI tab.' }, 403);
 
   const limit = Number(ctx.env.DAILY_LIMIT) || 1000;
   const count = await ctx.takeMessage(user.id, limit);

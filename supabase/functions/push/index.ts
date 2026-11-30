@@ -13,6 +13,9 @@ const vapid = { publicKey: env('VAPID_PUBLIC_KEY'), privateKey: env('VAPID_PRIVA
 const must = <T>({ data, error }: { data: T; error: unknown }) => { if (error) throw error; return data; };
 
 const db = {
+  async advanceAlarms() { must(await sb.rpc('advance_repeating_alarms')); },
+  async claimMessages(sender: string | null) { return must(await sb.rpc('claim_message_pushes', { p_sender: sender })) ?? []; },
+  async claimReports() { return must(await sb.rpc('claim_report_alerts')) ?? []; },
   // morning summaries whose time has come (marks them as sent)
   async claimSummaries() { return must(await sb.rpc('claim_morning_summaries')) ?? []; },
   // reminders due now (from the last day), not dismissed

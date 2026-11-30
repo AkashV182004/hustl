@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.17.0';
+  const APP_VERSION = '2.18.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -310,13 +310,83 @@
     if (at.getTime() < Date.now() - 30 * 1000) return { error: 'That time has already passed. Pick a time in the future.' };
     return { text, at };
   }
-  async function addAlarm(textIn, due) {
+  /* ---- Repeating reminders ---- */
+  // due_at is the next time it rings. Every time follows from the first one (starts_at), by the clock in its time zone (tz):
+  // every day, on chosen weekdays (a mask, 1 = Sunday … 64 = Saturday), every month or every year. The same rules run on the
+  // server (alarm_latest in supabase.sql) for phones that are closed.
+  const REPEATS = ['day', 'week', 'month', 'year'];
+  const myTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const wallFmt = new Map();
+  function wall(ms, tz) {   // the clock there: { y, m, d, h, i, s }
+    if (!wallFmt.has(tz)) wallFmt.set(tz, new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }));
+    const p = Object.fromEntries(wallFmt.get(tz).formatToParts(new Date(ms)).map(x => [x.type, Number(x.value)]));
+    return { y: p.year, m: p.month, d: p.day, h: p.hour, i: p.minute, s: p.second };
+  }
+  function fromWall(y, m, d, w, tz) {   // a clock time there → the moment
+    const want = Date.UTC(y, m - 1, d, w.h, w.i, w.s);
+    let t = want;
+    for (let k = 0; k < 2; k++) { const c = wall(t, tz); t += want - Date.UTC(c.y, c.m - 1, c.d, c.h, c.i, c.s); }
+    return t;
+  }
+  function nthTime(a, n, s) {   // the nth month or year; the 31st becomes the last day of a shorter month
+    const first = new Date(Date.UTC(s.y, s.m - 1 + (a.repeat === 'year' ? 12 * n : n), 1));
+    const y = first.getUTCFullYear(), m = first.getUTCMonth() + 1, last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return fromWall(y, m, Math.min(s.d, last), s, a.tz);
+  }
+  function repeatTime(a, at, dir) {   // dir -1: the latest time up to `at`; 1: the first time after it
+    if (!a.repeat || !a.starts_at) return null;
+    const tz = a.tz || myTz(), x = { ...a, tz }, start = Date.parse(a.starts_at), s = wall(start, tz);
+    if (dir > 0 && start > at) return (a.repeat !== 'week' || !a.weekdays || a.weekdays & (1 << new Date(Date.UTC(s.y, s.m - 1, s.d)).getUTCDay())) ? start : repeatTime(a, start, 1);
+    if (dir < 0 && start > at) return null;
+    if (a.repeat === 'day' || a.repeat === 'week') {
+      const n = wall(at, tz);
+      for (let k = 0; k <= 8; k++) {
+        const d = new Date(Date.UTC(n.y, n.m - 1, n.d + dir * k));
+        if (a.repeat === 'week' && a.weekdays && !(a.weekdays & (1 << d.getUTCDay()))) continue;
+        const t = fromWall(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), s, tz);
+        if (t >= start && (dir > 0 ? t > at : t <= at)) return t;
+      }
+      return null;
+    }
+    const n = wall(at, tz), base = a.repeat === 'year' ? n.y - s.y : (n.y - s.y) * 12 + n.m - s.m;
+    const near = [base - 1, base, base + 1].filter(k => k >= 0).map(k => nthTime(x, k, s));
+    return dir > 0 ? near.find(t => t > at) ?? null : near.filter(t => t <= at).pop() ?? null;
+  }
+  function repeatText(a) {
+    if (!a.repeat) return '';
+    if (a.repeat === 'week') return a.weekdays === 127 ? 'every day' : a.weekdays === 62 ? 'Mon–Fri' : a.weekdays ? 'every ' + maskText(a.weekdays) : 'every week';
+    return 'every ' + a.repeat;
+  }
+  const mask7 = m => { m = Number(m) | 0; return m > 0 && m < 128 ? m : null; };
+  // { repeat, weekdays } as chosen → the fields to save, with the first time.
+  function repeatFields({ repeat, weekdays } = {}, at) {
+    if (!REPEATS.includes(repeat)) return { repeat: null, weekdays: null, starts_at: null, tz: null };
+    const f = { repeat, weekdays: repeat === 'week' ? mask7(weekdays) || (1 << at.getDay()) : null, starts_at: at.toISOString(), tz: myTz() };
+    const first = repeatTime(f, at.getTime() - 1, 1);
+    return first ? { ...f, starts_at: new Date(first).toISOString() } : f;
+  }
+  // A repeating reminder nobody dismissed moves on to its newest time (and one an older version ticked off comes back).
+  // Only this device's copy moves: it isn't an edit (updated_at stays), so it can never undo what another device did since.
+  // The server moves the shared one.
+  function advanceAlarms() {
+    const now = Date.now(), moved = [];
+    for (const a of state.alarms) {
+      if (!a.repeat || a.deleted) continue;
+      const t = a.done_at ? repeatTime(a, Math.max(Date.parse(a.done_at), Date.parse(a.due_at)), 1) : repeatTime(a, now, -1);
+      if (t === null || (!a.done_at && t <= Date.parse(a.due_at))) continue;
+      a.due_at = new Date(t).toISOString(); a.done_at = null;
+      moved.push(a);
+    }
+    if (moved.length) saveAlarms();
+  }
+
+  async function addAlarm(textIn, due, rep = {}) {
     const c = checkAlarm(textIn, due);
     if (c.error) return c;
-    const { text, at } = c;
+    const { text } = c, again = repeatFields(rep, c.at), at = again.starts_at ? new Date(again.starts_at) : c.at;
     if (liveAlarms().filter(a => !a.done_at).length >= ALARM_MAX) return { error: `You can have up to ${ALARM_MAX} alarms set.` };
     const ts = nowISO();
-    const a = { id: uuid(), text, due_at: at.toISOString(), done_at: null, deleted: false, updated_at: ts, announce: true };
+    const a = { id: uuid(), text, due_at: at.toISOString(), done_at: null, deleted: false, updated_at: ts, announce: true, ...again };
     state.alarms.push(a);
     await saveAlarms();
     emit('alarms', [a]);
@@ -335,17 +405,27 @@
     return a;
   }
   // Change a reminder's text and time. A finished one comes back when it gets a new time.
-  async function editAlarm(id, textIn, due) {
+  async function editAlarm(id, textIn, due, rep) {
     const a = state.alarms.find(x => x.id === id && !x.deleted);
     if (!a) return { error: 'That reminder is gone.' };
     const at = due instanceof Date ? due : new Date(due);
     const sameTime = !isNaN(at) && Math.floor(at / 60000) === Math.floor(Date.parse(a.due_at) / 60000);   // the box has no seconds
     const c = checkAlarm(textIn, sameTime ? new Date(Math.max(Date.now(), Date.parse(a.due_at))) : at);   // only fixing the words of an old one is fine
     if (c.error) return c;
+    const sameRepeat = !rep || ((rep.repeat || null) === (a.repeat || null) && (rep.repeat !== 'week' || mask7(rep.weekdays) === (a.weekdays || null)));
     if (!sameTime && a.done_at && liveAlarms().filter(x => !x.done_at).length >= ALARM_MAX) return { error: `You can have up to ${ALARM_MAX} alarms set.` };
-    return { alarm: await changeAlarm(id, sameTime ? { text: c.text } : { text: c.text, due_at: c.at.toISOString(), done_at: null }) };
+    if (sameTime && sameRepeat) return { alarm: await changeAlarm(id, { text: c.text }) };
+    const base = sameTime ? new Date(a.due_at) : c.at;
+    const again = repeatFields(rep || { repeat: a.repeat, weekdays: a.weekdays }, base);
+    let next = again.starts_at ? Date.parse(again.starts_at) : base.getTime();
+    if (again.repeat && next < Date.now() - 30000) next = repeatTime(again, Date.now(), 1) || next;
+    return { alarm: await changeAlarm(id, { text: c.text, due_at: new Date(next).toISOString(), ...again, ...(sameTime && !again.repeat ? {} : { done_at: null }) }) };
   }
-  const completeAlarm = id => changeAlarm(id, { done_at: nowISO() });
+  // Done: a repeating one waits for its next time.
+  const completeAlarm = id => {
+    const a = state.alarms.find(x => x.id === id), next = a && a.repeat ? repeatTime(a, Math.max(Date.now(), Date.parse(a.starts_at) - 1), 1) : null;
+    return changeAlarm(id, next ? { done_at: null, due_at: new Date(next).toISOString() } : { done_at: nowISO() });
+  };
   const deleteAlarm = id => changeAlarm(id, { deleted: true });
   const snoozeAlarm = (id, minutes = SNOOZE_MIN) => changeAlarm(id, { done_at: null, due_at: new Date(Date.now() + minutes * 60000).toISOString() });
 
@@ -361,12 +441,19 @@
       if (!r || typeof r.id !== 'string' || typeof r.text !== 'string' || !r.due_at || !r.updated_at) continue;
       const clean = { id: r.id, text: r.text.slice(0, 200), due_at: new Date(r.due_at).toISOString(), done_at: r.done_at ? new Date(r.done_at).toISOString() : null,
         deleted: !!r.deleted, updated_at: new Date(r.updated_at).toISOString() };
+      if (r.repeat !== undefined) {   // a database or backup from before repeating reminders has none of these
+        const good = REPEATS.includes(r.repeat) && !!r.starts_at && !isNaN(Date.parse(r.starts_at));
+        let tz = good ? String(r.tz || '') : null;
+        if (good) { try { new Intl.DateTimeFormat('en', { timeZone: tz }); } catch { tz = myTz(); } }
+        Object.assign(clean, { repeat: good ? r.repeat : null, weekdays: good ? mask7(r.weekdays) : null, starts_at: good ? new Date(r.starts_at).toISOString() : null, tz: good ? tz || myTz() : null });
+      }
       const local = byId.get(clean.id);
       if (!local) {
         state.alarms.push(clean); byId.set(clean.id, clean); changed = true;
         if (!clean.done_at && !clean.deleted && Date.parse(clean.due_at) > Date.now() && Date.now() - Date.parse(clean.updated_at) < RECENT_MS) arrived.push(clean);
       }
       else if (clean.updated_at > local.updated_at) { Object.assign(local, clean); changed = true; }
+      else if (clean.updated_at === local.updated_at && local.repeat === undefined && clean.repeat !== undefined) { Object.assign(local, clean); changed = true; }
       if (server && markSynced(byId.get(clean.id), clean.updated_at)) marked = true;
     }
     if (marked && !changed) await saveAlarms();
@@ -622,6 +709,7 @@
   // Check for due alarms now, then again when the next one is due (at least every minute).
   function scheduleAlarms() {
     clearTimeout(alarmTimer);
+    advanceAlarms();
     const now = Date.now();
     let next = Infinity;
     for (const a of liveAlarms()) {
@@ -651,7 +739,7 @@
     while (alarmQueue.length) {
       const { id, missed } = alarmQueue.shift();
       const a = state.alarms.find(x => x.id === id);
-      if (!a || a.done_at || a.deleted) continue;
+      if (!a || a.done_at || a.deleted || Date.parse(a.due_at) > Date.now() + 1000) continue;   // dealt with meanwhile
       ringing = id;
       els.alarmDlg.dataset.key = ringKey(a);
       els.alarmKind.textContent = missed ? 'Missed reminder' : '⏰ Reminder';
@@ -739,7 +827,7 @@
       $('b', li).textContent = a.text;
       const t = $('time', li);
       t.dateTime = a.due_at;
-      t.textContent = a.done_at ? `Done · ${fmtAlarmTime(a.due_at)}` : `${fmtAlarmTime(a.due_at)} · ${due ? 'overdue' : relAlarm(a.due_at)}`;
+      t.textContent = (a.done_at ? `Done · ${fmtAlarmTime(a.due_at)}` : `${fmtAlarmTime(a.due_at)} · ${due ? 'overdue' : relAlarm(a.due_at)}`) + (a.repeat ? ` · ↻ ${repeatText(a)}` : '');
       $('.task-del', li).setAttribute('aria-label', 'Delete reminder: ' + a.text);
       $('.alarm-main', li).setAttribute('aria-label', `Edit reminder: ${a.text}, ${t.textContent}`);
       return li;
@@ -776,6 +864,7 @@
 
   // Snooze / Done tapped on a notification while Hustl was closed: it opens with ?alarm=…&do=…
   let pendingAlarmAction = null;
+  let openLater = null;   // a notification opened Hustl: chat.js / notify.js pick this up once they're ready
   function takeUrlAction() {
     const q = new URLSearchParams(location.search);
     if (q.get('go') === 'reminder') {   // the "Set a reminder" home-screen shortcut
@@ -783,6 +872,8 @@
       setTimeout(() => { els.alarmText.scrollIntoView({ block: 'center' }); els.alarmText.focus(); }, 300);
       return;
     }
+    if (q.get('chat')) { const id = q.get('chat'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'chat', id }; return; }
+    if (q.get('go') === 'reports') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'reports' }; return; }
     if (!q.get('alarm') || !['done', 'snooze'].includes(q.get('do'))) return;
     pendingAlarmAction = { id: q.get('alarm'), action: q.get('do') };
     history.replaceState(null, '', location.pathname + '#tasks');
@@ -1495,18 +1586,23 @@
     });
 
     // Editing a reminder
-    const ae = { dlg: $('#alarmEditDlg'), form: $('#alarmEditForm'), text: $('#alarmEditText'), at: $('#alarmEditAt'), msg: $('#alarmEditMsg') };
+    const ae = { dlg: $('#alarmEditDlg'), form: $('#alarmEditForm'), text: $('#alarmEditText'), at: $('#alarmEditAt'), msg: $('#alarmEditMsg'), repeat: $('#alarmEditRepeat'), days: $('#alarmEditDays') };
+    const aeDays = weekdayPicker(ae.days);
     let aeId = null;
+    const aeShow = () => { ae.days.hidden = ae.repeat.value !== 'week'; if (ae.repeat.value === 'week' && !aeDays.mask) aeDays.mask = 1 << (isNaN(new Date(ae.at.value)) ? new Date() : new Date(ae.at.value)).getDay(); };
+    ae.repeat.addEventListener('change', aeShow);
     openAlarmEdit = id => {
       const a = state.alarms.find(x => x.id === id && !x.deleted);
       if (!a) return;
       aeId = id; ae.text.value = a.text; ae.at.value = localInputValue(new Date(a.due_at)); ae.msg.textContent = '';
+      ae.repeat.value = a.repeat || ''; aeDays.mask = a.weekdays || 0; aeShow();
       ae.dlg.showModal();
     };
     $('#alarmEditCancel').addEventListener('click', () => ae.dlg.close());
     ae.form.addEventListener('submit', async e => {
       e.preventDefault();
-      const r = await editAlarm(aeId, ae.text.value, ae.at.value);
+      if (ae.repeat.value === 'week' && !aeDays.mask) { ae.msg.textContent = 'Pick at least one day.'; return; }
+      const r = await editAlarm(aeId, ae.text.value, ae.at.value, { repeat: ae.repeat.value || null, weekdays: aeDays.mask });
       if (r.error) { ae.msg.textContent = r.error; return; }
       ae.dlg.close(); toast(r.alarm.done_at ? 'Saved ✓' : `⏰ Saved: ${fmtAlarmTime(r.alarm.due_at)}`);
     });
@@ -1526,14 +1622,19 @@
 
     $$('.ftab').forEach(b => b.addEventListener('click', () => setFilter(b.dataset.filter)));
     // Important Reminders: set an alarm
+    const alarmDays = weekdayPicker(els.alarmDays);
+    els.alarmRepeat.addEventListener('change', () => {
+      els.alarmDays.hidden = els.alarmRepeat.value !== 'week';
+      if (els.alarmRepeat.value === 'week' && !alarmDays.mask) alarmDays.mask = 1 << (isNaN(new Date(els.alarmAt.value)) ? new Date() : new Date(els.alarmAt.value)).getDay();
+    });
     els.alarmForm.addEventListener('submit', async e => {
       e.preventDefault();
       if (!els.alarmText.value.trim()) { els.alarmText.focus(); return toast('What should we remind you about?'); }
       await askNotifications();   // the first reminder is a good moment to ask (it needs a tap)
-      const r = await addAlarm(els.alarmText.value, els.alarmAt.value);
+      const r = await addAlarm(els.alarmText.value, els.alarmAt.value, { repeat: els.alarmRepeat.value, weekdays: alarmDays.mask });
       if (r.error) return toast(r.error);
-      els.alarmText.value = '';
-      toast(`⏰ Alarm set for ${fmtAlarmTime(r.alarm.due_at)}`);
+      els.alarmText.value = ''; els.alarmRepeat.value = ''; alarmDays.mask = 0; els.alarmDays.hidden = true;
+      toast(`⏰ Alarm set for ${fmtAlarmTime(r.alarm.due_at)}${r.alarm.repeat ? `, ${repeatText(r.alarm)}` : ''}`);
       buzz(20);
       renderPhoneCard();
     });
@@ -1544,21 +1645,28 @@
       if (li && e.target.closest('.task-del')) { await deleteAlarm(li.dataset.id); toast('Reminder deleted'); }
       else if (li && e.target.closest('.alarm-main')) openAlarmEdit(li.dataset.id);
     });
-    els.alarmDone.addEventListener('click', async () => { const id = ringing; closeAlarm(); if (id) await completeAlarm(id); });
+    els.alarmDone.addEventListener('click', async () => { const id = ringing; closeAlarm(); if (!id) return; const a = await completeAlarm(id); if (a && a.repeat) toast(`Done ✓ Next: ${fmtAlarmTime(a.due_at)}`); });
     els.alarmSnooze.addEventListener('click', async () => {
       const id = ringing; closeAlarm();
       if (id) { await snoozeAlarm(id); toast(`Snoozed for ${SNOOZE_MIN} minutes 💤`); }
     });
-    els.alarmDlg.addEventListener('cancel', () => { ringing = null; setTimeout(showNextAlarm, 0); });   // Esc: leave it overdue in the list
+    // Closed with Esc or the phone's Back: leave it overdue in the list, and show the next one. (While locked it is only put away.)
+    els.alarmDlg.addEventListener('close', () => {
+      if (!ringing || document.documentElement.classList.contains('locked')) return;
+      ringing = null; setTimeout(showNextAlarm, 0);
+    });
     // Snooze / Done tapped on a system notification (sent here by the service worker)
     navigator.serviceWorker?.addEventListener('message', async e => {
       const m = e.data || {};
       if (m.type === 'push') {   // a push arrived while Hustl is open and in front: ring here / fetch the new reminder
         if (m.data && m.data.kind === 'summary') toast(`${m.data.title}: ${String(m.data.body || '').split('\n')[0]}`, { duration: 8000 });
+        if (m.data && m.data.kind === 'chat') { emit('push', m.data); return; }   // chat.js fetches it (and shows it, unless that chat is open)
+        if (m.data && m.data.kind === 'report') { toast('⚑ ' + m.data.body, { duration: 8000 }); emit('push', m.data); return; }
         scheduleAlarms();
         if (window.HustlSync) window.HustlSync.syncNow();
         return;
       }
+      if (m.type === 'chat' || m.type === 'reports') { emit('open', { type: m.type, id: m.id }); return; }
       if (m.type !== 'alarm' || !m.id) return;
       if (ringing === m.id) closeAlarm();
       if (m.action === 'done') await completeAlarm(m.id);
@@ -1634,6 +1742,7 @@
   async function boot() {
     Object.assign(els, {
       laterTab: $('.ftab[data-filter="later"]'), kindDate: $('#kindDate'), kindDays: $('#kindDays'), kindAdd: $('#kindAdd'),
+      alarmRepeat: $('#alarmRepeat'), alarmDays: $('#alarmDays'),
       carry: $('#carryCard'), carryTitle: $('#carryTitle'), carryList: $('#carryList'), carryGo: $('#carryGo'),
       form: $('#addForm'), input: $('#taskInput'), list: $('#taskList'), empty: $('#emptyState'),
       prioForm: $('#prioForm'), prioInput: $('#prioInput'), prioList: $('#prioList'), prioHint: $('#prioHint'),
@@ -1690,9 +1799,10 @@
 
   /* Public API for sync.js / chat.js (and debugging). */
   window.Hustl = {
-    version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, deleteAlarm, editTask, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
+    version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, completeAlarm, repeatTime, repeatText, deleteAlarm, editTask, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
     EXPENSE_CATS, INCOME_CATS, addMoney, changeMoney, addIncome, mergeIncomes, addRepeat, changeRepeat, stopRepeat, mergeRepeats, runRepeats, repeatDays, nextRepeat, saveIncomes, saveRepeats, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount,
+    takeOpen: type => { const o = openLater; if (!o || o.type !== type) return null; openLater = null; return o; },
     on: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     ready: new Promise(res => addEventListener('hustl:ready', res, { once: true })),
   };

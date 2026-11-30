@@ -1360,3 +1360,21 @@ select.field { appearance: auto; }
 .privacy-line { margin: 10px 0 0; }
 .privacy-line a { color: var(--accent); font-weight: 600; }
 a.btn { text-decoration: none; }
+
+/* ---------- Repeating reminders ---------- */
+.alarm-rep { flex: 1 1 150px; appearance: auto; }
+.alarm-when .day-row { flex-basis: 100%; }
+.dlg .day-row.spaced { margin-top: 12px; }
+
+/* ---------- Reports (admins) ---------- */
+.reports-list { list-style: none; margin: 0; padding: 0; }
+.report-item { padding: 12px 0; border-top: 1px solid var(--border); }
+.report-item p { margin: 2px 0; overflow-wrap: anywhere; }
+.report-details { padding: 8px 12px; border-radius: 12px; background: var(--card); }
+.report-item details { margin: 6px 0; }
+.report-item summary { min-height: 40px; display: flex; align-items: center; font-weight: 600; color: var(--accent); cursor: pointer; }
+.report-msg { padding: 6px 10px; border-left: 3px solid var(--border-strong); }
+.report-msg.them { border-left-color: #b4442a; }
+.report-msg small { color: var(--muted); }
+#notifyPanel .toggle + .toggle { margin-top: 10px; }
+.toggle[hidden] { display: none; }

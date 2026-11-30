@@ -58,6 +58,7 @@ const ctx = (over = {}) => ({
   sleep: async () => {},
   now: over.now,
   userFromToken: async t => (t === 'good' ? { id: 'u1' } : null),
+  isAdult: async () => (over.adult === undefined ? true : over.adult),
   takeMessage: async (u, limit) => { counts[u] = (counts[u] || 0) + 1; return counts[u] > limit ? null : counts[u]; },
 });
 const post = (body, headers = {}, c = ctx()) => handle(new Request('https://fn.example/ai', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }), c);
@@ -174,6 +175,14 @@ ok(res.status === 200 && JSON.parse(calls[0].init.body).contents.at(-1).parts[0]
 reset();
 res = await post({ ...ask, image: { mime: 'image/gif', data: jpegB64 } }, { authorization: 'Bearer good' });
 ok(res.status === 400 && (await res.json()).error === 'bad_image' && calls.length === 0 && !counts.u1, 'a bad photo → a clear message, Gemini isn’t called and nothing is counted');
+
+console.log('\n▶ 18 and over');
+reset();
+res = await post(ask, { authorization: 'Bearer good' }, ctx({ adult: false }));
+ok(res.status === 403 && (await res.json()).error === 'age' && calls.length === 0 && !counts.u1, 'without a yes: refused, nothing goes to Google, nothing is counted');
+reset();
+res = await post(ask, { authorization: 'Bearer good' }, ctx({ adult: null }));
+ok(res.status === 503 && calls.length === 0, 'if it can’t be checked: try again (never let through)');
 
 console.log('\n▶ actions without words');
 reset();

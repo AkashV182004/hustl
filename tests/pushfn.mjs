@@ -1,6 +1,6 @@
 // The "push" server function's logic (supabase/functions/push/core.mjs) with a stand-in database.
 // Run: node tests/pushfn.mjs
-import { handle, whenText, summaryMessage } from '../supabase/functions/push/core.mjs';
+import { handle, whenText, summaryMessage, chatMessages } from '../supabase/functions/push/core.mjs';
 
 let failures = 0;
 const ok = (c, m) => { console.log(`${c ? '  ✓' : '  ✗'} ${m}`); if (!c) failures++; };
@@ -20,7 +20,11 @@ let subs = [
   { user_id: 'u2', endpoint: 'https://push.example/maya', p256dh: 'k', auth: 'a', tz: 'Europe/London' },
 ];
 let summaries = [];
+let messages = [], reports = [], advanced = 0;
 const db = {
+  async advanceAlarms() { advanced++; },
+  async claimMessages(sender) { const m = messages.filter(x => !sender || x.sender_id === sender); messages = messages.filter(x => !m.includes(x)); return m; },
+  async claimReports() { const r = reports; reports = []; return r; },
   async claimSummaries() { const s = summaries; summaries = []; return s; },
   async dueAlarms(nowISO) { return alarms.filter(a => !a.done_at && !a.deleted && a.due_at <= nowISO).map(a => ({ ...a })); },
   async markPushed(id, at) { alarms.find(a => a.id === id).pushed_at = at; },
@@ -65,6 +69,37 @@ alarms.push({ id: 'a9', user_id: 'u2', text: 'Still rings', due_at: iso(-0.1), p
 pushes = [];
 ok((await call({ type: 'due' }, { 'x-cron-secret': 's3cret' })).status === 200 && pushes.some(x => x.alarm === 'a9'), 'a problem with summaries never holds up reminders');
 db.claimSummaries = realClaim;
+
+console.log('\n▶ chat messages');
+const msgOf = (o = {}) => ({ sender_id: 'u2', recipient_id: 'u1', sender_name: 'Maya', body: 'Hi there', photo: false, preview: true, ...o });
+messages = [msgOf()];
+pushes = [];
+await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes.length === 2 && pushes.every(p => p.kind === 'chat' && p.title === 'Maya' && p.body === 'Hi there' && p.tag === 'chat-u2' && p.chat === 'u2') && !pushes.some(p => p.to.endsWith('/maya')), 'a new message notifies the other person’s devices, with who and what');
+pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes.length === 0, 'once');
+ok(chatMessages([msgOf(), msgOf({ body: 'second' }), msgOf({ sender_id: 'u3', sender_name: 'Sam' })]).map(m => m.message.body).join('|') === '2 new messages: second|Hi there', 'several from one friend are one notification');
+ok(chatMessages([msgOf({ body: 'secret', preview: false })])[0].message.body === 'New message' && chatMessages([msgOf({ body: 'secret', preview: false }), msgOf({ body: 'x', preview: false })])[0].message.body === '2 new messages', 'with the text hidden if they chose that');
+ok(chatMessages([msgOf({ body: null, photo: true })])[0].message.body === '📷 Photo' && chatMessages([msgOf({ body: 'x'.repeat(500) })])[0].message.body.length === 140, 'photos say so; long ones are shortened');
+ok((await call({ type: 'message' })).status === 401, 'not signed in: refused');
+messages = [msgOf({ sender_id: 'u1', recipient_id: 'u2', sender_name: 'Akash', body: 'from me' }), msgOf({ sender_id: 'u9', recipient_id: 'u2', body: 'someone else’s' })];
+pushes = [];
+r = await (await call({ type: 'message' }, { authorization: 'Bearer good-token-u1' })).json();
+ok(r.sent === 1 && pushes.length === 1 && pushes[0].to.endsWith('/maya') && pushes[0].body === 'from me' && messages.length === 1, 'sending one notifies straight away, and only your own messages');
+
+console.log('\n▶ report alerts and repeating reminders');
+reports = [{ user_id: 'u1', reports: 1, reason: 'harassment' }]; messages = [];
+pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes.length === 2 && pushes[0].title === '⚑ New report' && pushes[0].body.includes('bullying or harassment') && pushes[0].kind === 'report', 'you are told about a new report, without its contents');
+reports = [{ user_id: 'u1', reports: 3, reason: 'spam' }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes[0].body === '3 new reports to look at', 'several at once are one notification');
+ok(advanced > 0, 'each run also brings repeating reminders round');
+const keep = { ...db };
+for (const k of ['advanceAlarms', 'claimMessages', 'claimReports']) db[k] = async () => { throw new Error('busy'); };
+alarms.push({ id: 'a10', user_id: 'u2', text: 'Rings anyway', due_at: iso(-0.1), pushed_at: null, done_at: null, deleted: false });
+pushes = [];
+ok((await call({ type: 'due' }, { 'x-cron-secret': 's3cret' })).status === 200 && pushes.some(p => p.alarm === 'a10'), 'trouble with any of these never holds up reminders');
+Object.assign(db, keep);
 
 console.log('\n▶ "new reminder" for your other devices');
 ok((await call({ type: 'added', alarm_id: 'a2' })).status === 401, 'not signed in: refused');

@@ -126,6 +126,7 @@
       console.warn('Hustl chat refresh failed:', e && (e.message || e));
     } finally {
       render();
+      openWanted();
     }
   }
 
@@ -184,6 +185,7 @@
   async function flushOutbox() {
     if (flushing || !sb || !session || !me || !navigator.onLine) return;
     flushing = true;
+    let sentAny = false;
     try {
       for (const m of msgs.filter(x => x.status === 'pending')) {
         if (m.media_path && !m.uploaded) {                                                  // photo: upload the file first
@@ -194,21 +196,47 @@
         }
         const { error } = await sb.from('messages').insert({ id: m.id, sender_id: m.sender_id, recipient_id: m.recipient_id, body: m.body,
           media_path: m.media_path || null, media_type: m.media_type || null });
-        if (!error || error.code === '23505') { m.status = undefined; if (m.media_path) forgetBlob(m.id); continue; } // 23505: it already arrived
+        if (!error || error.code === '23505') { if (!error) sentAny = true; m.status = undefined; if (m.media_path) forgetBlob(m.id); continue; } // 23505: it already arrived
         if (error.code === '42501') { m.status = 'failed'; continue; }                     // no longer following each other
         console.warn('Hustl send paused:', error.message || error);
         break;                                                                              // network trouble: try again later
       }
     } finally {
       flushing = false;
+      if (sentAny) tellServer();
       await saveCache();
       render();
     }
+  }
+  // Ask the server to notify the friend's devices now (its regular run does it within 30 seconds anyway).
+  function tellServer() {
+    const cfg = window.HUSTL_CONFIG || {};
+    if (!cfg.SUPABASE_URL || !session) return;
+    fetch(cfg.SUPABASE_URL + '/functions/v1/push', { method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token },
+      body: JSON.stringify({ type: 'message' }) }).catch(() => {});
+  }
+  // A chat that has been read needs no notification any more.
+  async function clearNotices(id) {
+    try {
+      const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+      if (reg && reg.getNotifications) (await reg.getNotifications({ tag: 'chat-' + id })).forEach(n => n.close());
+    } catch {}
+  }
+  // A notification was tapped: open that chat, once the list of people has arrived.
+  let wanted = null;
+  function openWanted() {
+    if (!wanted || !me) return;
+    const p = personById(wanted);
+    if (!p) return;
+    const id = wanted; wanted = null;
+    H.openScreen('chats').then(() => openConvo(id));
   }
 
   // Tell the server the open conversation has been read (only the recipient can set read_at).
   async function markRead() {
     if (!openId || !me || document.hidden || els.convo.hidden) return;
+    clearNotices(openId);
     const unread = msgs.filter(m => m.sender_id === openId && m.recipient_id === me.id && !m.read_at);
     if (!unread.length) return;
     const now = new Date().toISOString();
@@ -826,7 +854,7 @@
     sb = window.HustlSync && window.HustlSync.client;
     if (session && session.user.id === was) return;
     stopLive();
-    me = null; people = []; msgs = []; blocked = null; menu(false);
+    me = null; people = []; msgs = []; blocked = null; menu(false); if (was && !session) wanted = null;
     signed.clear(); loaded.clear();
     if (session) { await loadCache(); render(); refresh(); }
     else render();
@@ -880,6 +908,8 @@
     addEventListener('keydown', e => { if (e.key === 'Escape' && !els.menu.hidden) { menu(false); els.menuBtn.focus(); return; } if (e.key === 'Escape' && openId && !document.querySelector('dialog[open]')) closeConvo(); });
 
     H.on((type, detail) => {
+      if (type === 'push' && detail.kind === 'chat') { refresh(); return; }
+      if (type === 'open' && detail.type === 'chat') { wanted = detail.id; openWanted(); refresh(); return; }
       if (type === 'screen') { if (openId) closeConvo(true); if (detail === 'chats') refresh(); }
     });
     addEventListener('online', refresh);
@@ -889,6 +919,8 @@
     setInterval(() => { if (prune()) { saveCache(); render(); } }, 60 * 1000);   // expire notes while the app stays open
     matchMedia('(min-width: 900px)').addEventListener('change', () => render());
 
+    const o = H.takeOpen('chat');
+    if (o) wanted = o.id;
     await onAuth(window.HustlSync && window.HustlSync.session);
   }
 

@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), summary: new Map(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -116,6 +116,12 @@ export function createFakeServer() {
         db.reports.push({ reporter: uid, reported: t, reason: p.args.p_reason, details: p.args.p_details, include: p.args.p_include });
         return { data: { ok: true } };
       }
+      if (api.notify && p.fn === 'notify_save') { db.notify.set(uid, { chat: p.args.p_chat, preview: p.args.p_preview }); return { data: null }; }
+      if (api.ages && p.fn === 'ai_age_get') return { data: db.ages.get(uid) || null };
+      if (api.ages && p.fn === 'ai_age_set') { if (!/^\d{4}-\d{2}$/.test(p.args.p_birth)) return { error: { message: 'invalid month' } }; (api.births ||= []).push(p.args.p_birth); if (!db.ages.has(uid)) db.ages.set(uid, p.args.p_birth < '2008' ? 'adult' : 'minor'); return { data: db.ages.get(uid) }; }
+      if (api.notify && p.fn === 'am_i_admin') return { data: db.admins.has(uid) };
+      if (api.notify && p.fn === 'admin_reports') return db.admins.has(uid) ? { data: api.adminReports || [] } : { error: { message: 'not allowed' } };
+      if (api.notify && p.fn === 'admin_report_done') { if (!db.admins.has(uid)) return { error: { message: 'not allowed' } }; api.adminReports = (api.adminReports || []).filter(r => r.id !== p.args.p_id); return { data: null }; }
       if (p.fn === 'summary_save' && !api.oldSchema) {
         const { p_enabled, p_at, p_tz } = p.args;
         if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p_at)) return { error: { message: 'invalid time' } };
@@ -197,6 +203,7 @@ export function createFakeServer() {
     // Reminder alarms (supabase.sql "alarms" table)
     if (table === 'alarms') {
       if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.alarms' in the schema cache" } };
+      if (api.noRepeatAlarms && (/repeat/.test(p.columns || '') || (p.rows || []).some(r => 'repeat' in r))) return { error: { code: '42703', message: 'column alarms.repeat does not exist' } };
       if (p.op === 'select') return { data: changed('alarms', [...db.alarms.values()].filter(r => r.user_id === uid), p).map(r => ({ ...r, due_at: pg(r.due_at), done_at: pg(r.done_at), updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
       if (p.op === 'upsert') {
         for (const r of p.rows) {
@@ -249,6 +256,10 @@ export function createFakeServer() {
         }
         return { data: null };
       }
+    }
+    if (table === 'notify_prefs') {
+      if (!api.notify) return { error: { code: 'PGRST205', message: "Could not find the table 'public.notify_prefs' in the schema cache" } };
+      return { data: db.notify.has(uid) ? [{ ...db.notify.get(uid) }] : [] };
     }
     if (table === 'summary_prefs') {
       if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.summary_prefs' in the schema cache" } };

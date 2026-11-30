@@ -1,8 +1,8 @@
 /* Hustl service worker — cache-first app shell, versioned cache.
    Bump VERSION on every deploy so clients pick up the new files (and the ?v= tags in index.html: tests/version.mjs checks they match). */
-const VERSION = 'hustl-v2.17.0';
+const VERSION = 'hustl-v2.18.0';
 const ASSETS = [
-  './', './index.html', './privacy.html', './styles.css', './app.js', './sync.js', './chat.js', './ai.js', './money.js', './account.js', './summary.js', './search.js', './lock.js', './config.js',
+  './', './index.html', './privacy.html', './styles.css', './app.js', './sync.js', './chat.js', './ai.js', './money.js', './account.js', './summary.js', './notify.js', './search.js', './lock.js', './config.js',
   './manifest.webmanifest', './vendor/supabase.js',
   './fonts/playfair.woff2', './fonts/playfair-italic.woff2', './fonts/special-elite.woff2', './fonts/caveat.woff2', './fonts/inter.woff2',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png', './icons/favicon.png',
@@ -67,7 +67,7 @@ self.addEventListener('push', event => {
     await self.registration.showNotification(d.title || 'Hustl', {
       body: d.body || '', tag: d.tag || 'hustl', renotify: true, requireInteraction: due,
       icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', vibrate: due ? [300, 150, 300, 150, 600] : [120],
-      data: { alarm: d.alarm || null, kind: d.kind || null },
+      data: { alarm: d.alarm || null, kind: d.kind || null, chat: d.chat || null },
       actions: due ? [{ action: 'snooze', title: 'Snooze 10 min' }, { action: 'done', title: 'Done' }] : [],
     });
   })());
@@ -75,7 +75,8 @@ self.addEventListener('push', event => {
 
 // Tapping a reminder notification: open (or focus) Hustl and pass on Snooze / Done.
 self.addEventListener('notificationclick', event => {
-  const id = event.notification.data && event.notification.data.alarm;
+  const data = event.notification.data || {}, id = data.alarm;
+  const to = data.kind === 'chat' && data.chat ? { type: 'chat', id: data.chat, url: `./?chat=${encodeURIComponent(data.chat)}#chats` } : data.kind === 'report' ? { type: 'reports', url: './?go=reports#settings' } : null;
   const action = event.action === 'done' || event.action === 'snooze' ? event.action : null;
   event.notification.close();
   event.waitUntil((async () => {
@@ -84,9 +85,10 @@ self.addEventListener('notificationclick', event => {
       const win = wins[0];
       if (win.focus) await win.focus().catch(() => {});
       if (id && action) win.postMessage({ type: 'alarm', id, action });
+      if (to) win.postMessage({ type: to.type, id: to.id });
       return;
     }
     // Hustl was closed: open it and let it carry out the action once it has loaded
-    await self.clients.openWindow(id && action ? `./?alarm=${encodeURIComponent(id)}&do=${action}#tasks` : './#tasks');
+    await self.clients.openWindow(to ? to.url : id && action ? `./?alarm=${encodeURIComponent(id)}&do=${action}#tasks` : './#tasks');
   })());
 });

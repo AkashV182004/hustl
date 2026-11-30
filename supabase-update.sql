@@ -1,4 +1,4 @@
--- Hustl update 2.16 (block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.18 (chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -642,5 +642,204 @@ grant execute on function public.block_user(uuid) to authenticated;
 grant execute on function public.unblock_user(uuid) to authenticated;
 grant execute on function public.my_blocks() to authenticated;
 grant execute on function public.report_user(uuid, text, text, boolean) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- REPEATING REMINDERS — due_at is the next time it rings. starts_at (in the time zone tz) is the first time;
+-- the others follow from it every day, on chosen weekdays, every month or every year.
+-- ---------------------------------------------------------------------
+alter table public.alarms add column if not exists repeat text check (repeat in ('day', 'week', 'month', 'year'));
+alter table public.alarms add column if not exists weekdays smallint check (weekdays between 1 and 127);
+alter table public.alarms add column if not exists starts_at timestamptz;
+alter table public.alarms add column if not exists tz text check (char_length(tz) <= 64);
+
+-- The latest time (up to p_now) a repeating reminder was due. The 31st becomes the last day of a shorter month.
+create or replace function public.alarm_latest(p_starts timestamptz, p_repeat text, p_weekdays smallint, p_tz text, p_now timestamptz)
+returns timestamptz language plpgsql stable set search_path = '' as $$
+declare s timestamp := p_starts at time zone p_tz; l timestamp := p_now at time zone p_tz; c timestamp; n integer; step interval;
+begin
+  if p_now < p_starts then return null; end if;
+  if p_repeat in ('day', 'week') then
+    for i in 0..7 loop
+      c := l::date - i + s::time;
+      if c <= l and c >= s and (p_repeat = 'day' or p_weekdays is null or (p_weekdays >> extract(dow from c)::int) & 1 = 1) then return c at time zone p_tz; end if;
+    end loop;
+    return null;
+  end if;
+  step := case p_repeat when 'month' then interval '1 month' else interval '1 year' end;
+  n := (extract(year from l)::int - extract(year from s)::int) * (case p_repeat when 'month' then 12 else 1 end)
+     + (case p_repeat when 'month' then extract(month from l)::int - extract(month from s)::int else 0 end);
+  while n >= 0 loop
+    c := s + n * step;
+    if c <= l then return c at time zone p_tz; end if;
+    n := n - 1;
+  end loop;
+  return null;
+end $$;
+revoke all on function public.alarm_latest(timestamptz, text, smallint, text, timestamptz) from public, anon, authenticated;
+
+-- Server only: a repeating reminder nobody dismissed moves on to its newest time, so it rings again.
+-- updated_at becomes that time (not now), so anything a person does about it afterwards is newer and wins.
+create or replace function public.advance_repeating_alarms()
+returns integer language plpgsql security definer set search_path = '' as $$
+declare a record; l timestamptz; n integer := 0;
+begin
+  for a in select * from public.alarms x where x.repeat is not null and not x.deleted and x.starts_at is not null and x.tz is not null
+             and x.due_at < now() limit 1000 loop
+    begin
+      l := public.alarm_latest(a.starts_at, a.repeat, a.weekdays, a.tz, now());
+      if l is not null and l > a.due_at then
+        update public.alarms set due_at = l, done_at = null, updated_at = greatest(a.updated_at, l) where id = a.id and due_at = a.due_at;
+        n := n + 1;
+      end if;
+    exception when others then null;   -- one bad row (say, an unknown time zone) never stops the others
+    end;
+  end loop;
+  return n;
+end $$;
+revoke all on function public.advance_repeating_alarms() from public, anon, authenticated;
+grant execute on function public.advance_repeating_alarms() to service_role;
+
+-- ---------------------------------------------------------------------
+-- CHAT NOTIFICATIONS — a new message notifies the other person's devices, even with Hustl closed.
+-- message_pushes remembers which messages have been handled, so each goes out once.
+-- ---------------------------------------------------------------------
+create table if not exists public.notify_prefs (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  chat    boolean not null default true,    -- notify me about new messages
+  preview boolean not null default true     -- show what they say
+);
+alter table public.notify_prefs enable row level security;
+revoke all on public.notify_prefs from anon, authenticated;
+grant select on public.notify_prefs to authenticated;
+drop policy if exists "notify_prefs: read own" on public.notify_prefs;
+create policy "notify_prefs: read own" on public.notify_prefs for select to authenticated using (user_id = (select auth.uid()));
+
+create or replace function public.notify_save(p_chat boolean, p_preview boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  insert into public.notify_prefs (user_id, chat, preview) values (auth.uid(), coalesce(p_chat, true), coalesce(p_preview, true))
+  on conflict (user_id) do update set chat = excluded.chat, preview = excluded.preview;
+end $$;
+revoke all on function public.notify_save(boolean, boolean) from public, anon;
+grant execute on function public.notify_save(boolean, boolean) to authenticated;
+
+create table if not exists public.message_pushes (
+  message_id uuid primary key references public.messages (id) on delete cascade,
+  at         timestamptz not null default now()
+);
+alter table public.message_pushes enable row level security;
+revoke all on public.message_pushes from public, anon, authenticated;
+create index if not exists messages_created_idx on public.messages (created_at);
+
+-- Server only: unread messages of the last 10 minutes that haven't been notified yet (optionally only one sender's).
+create or replace function public.claim_message_pushes(p_sender uuid default null)
+returns table (sender_id uuid, recipient_id uuid, sender_name text, body text, photo boolean, preview boolean)
+language sql security definer set search_path = '' as $$
+  with fresh as (
+    insert into public.message_pushes (message_id)
+    select m.id from public.messages m
+    where m.created_at > now() - interval '10 minutes' and m.read_at is null and (p_sender is null or m.sender_id = p_sender)
+      and public.is_mutual(m.sender_id, m.recipient_id)
+    on conflict do nothing
+    returning message_id
+  )
+  select m.sender_id, m.recipient_id, p.display_name, left(m.body, 300), m.media_path is not null, coalesce(n.preview, true)
+  from fresh f join public.messages m on m.id = f.message_id join public.profiles p on p.id = m.sender_id
+  left join public.notify_prefs n on n.user_id = m.recipient_id
+  where coalesce(n.chat, true) order by m.created_at;
+$$;
+revoke all on function public.claim_message_pushes(uuid) from public, anon, authenticated;
+grant execute on function public.claim_message_pushes(uuid) to service_role;
+
+-- ---------------------------------------------------------------------
+-- REPORT ALERTS — the person who runs Hustl is told about new reports, and can read them in the app.
+-- Make yourself an admin once, in the SQL Editor (use your own username):
+--   insert into public.admins select id from auth.users where email = 'your_username@hustl.invalid' on conflict do nothing;
+-- ---------------------------------------------------------------------
+create table if not exists public.admins (user_id uuid primary key references auth.users (id) on delete cascade);
+alter table public.admins enable row level security;   -- no policies: nobody can read it or add themselves
+revoke all on public.admins from public, anon, authenticated;
+alter table public.reports add column if not exists alerted_at timestamptz;
+
+create or replace function public.am_i_admin()
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.admins where user_id = auth.uid());
+$$;
+create or replace function public.admin_reports()
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.am_i_admin() then raise exception 'not allowed' using errcode = '42501'; end if;
+  return coalesce((select jsonb_agg(x.j) from (
+    select jsonb_build_object('id', r.id, 'at', r.created_at, 'reason', r.reason, 'details', r.details, 'messages', r.messages,
+      'reporter', a.handle, 'reporter_name', a.display_name, 'reported', b.handle, 'reported_name', b.display_name,
+      'total', (select count(*) from public.reports t where t.reported_id = r.reported_id)) as j
+    from public.reports r join public.profiles a on a.id = r.reporter_id join public.profiles b on b.id = r.reported_id
+    where r.status = 'new' order by r.created_at desc limit 100) x), '[]'::jsonb);
+end $$;
+create or replace function public.admin_report_done(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.am_i_admin() then raise exception 'not allowed' using errcode = '42501'; end if;
+  update public.reports set status = 'done' where id = p_id;
+end $$;
+revoke all on function public.am_i_admin() from public, anon;
+revoke all on function public.admin_reports() from public, anon;
+revoke all on function public.admin_report_done(uuid) from public, anon;
+grant execute on function public.am_i_admin() to authenticated;
+grant execute on function public.admin_reports() to authenticated;
+grant execute on function public.admin_report_done(uuid) to authenticated;
+
+-- Server only: new reports nobody has been told about, for each admin. Waits until there is an admin.
+create or replace function public.claim_report_alerts()
+returns table (user_id uuid, reports integer, reason text)
+language sql security definer set search_path = '' as $$
+  with fresh as (
+    update public.reports r set alerted_at = now()
+    where r.alerted_at is null and r.status = 'new' and exists (select 1 from public.admins) returning r.reason
+  )
+  select a.user_id, (select count(*)::int from fresh), (select min(f.reason) from fresh f)
+  from public.admins a where exists (select 1 from fresh);
+$$;
+revoke all on function public.claim_report_alerts() from public, anon, authenticated;
+grant execute on function public.claim_report_alerts() to service_role;
+
+-- ---------------------------------------------------------------------
+-- HUSTL AI, 18 AND OVER — asked once. Only the answer (adult or not) is kept, never the birth date.
+-- The "ai" function refuses anyone without a yes. After a "no" it can be answered again in 30 days.
+-- ---------------------------------------------------------------------
+create table if not exists public.ai_age (
+  user_id     uuid primary key references auth.users (id) on delete cascade,
+  adult       boolean not null,
+  answered_at timestamptz not null default now()
+);
+alter table public.ai_age enable row level security;
+revoke all on public.ai_age from public, anon, authenticated;
+
+create or replace function public.ai_age_get()
+returns text language sql stable security definer set search_path = '' as $$
+  select case when a.adult then 'adult' when a.answered_at > now() - interval '30 days' then 'minor' end
+  from public.ai_age a where a.user_id = auth.uid();
+$$;
+create or replace function public.ai_age_set(p_birth text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare b date; was public.ai_age; ok boolean;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  if coalesce(p_birth, '') !~ '^[12][0-9]{3}-(0[1-9]|1[0-2])$' then raise exception 'invalid month' using errcode = '22023'; end if;
+  b := (p_birth || '-01')::date;
+  if b > current_date or b < date '1900-01-01' then raise exception 'invalid month' using errcode = '22023'; end if;
+  select * into was from public.ai_age where user_id = auth.uid() for update;
+  if was.adult then return 'adult'; end if;
+  if was.answered_at > now() - interval '30 days' then return 'minor'; end if;   -- no trying again straight away
+  ok := b + interval '18 years' + interval '1 month' <= current_date;            -- the whole birth month has passed
+  insert into public.ai_age (user_id, adult) values (auth.uid(), ok)
+  on conflict (user_id) do update set adult = excluded.adult, answered_at = now();
+  return case when ok then 'adult' else 'minor' end;
+end $$;
+revoke all on function public.ai_age_get() from public, anon;
+revoke all on function public.ai_age_set(text) from public, anon;
+grant execute on function public.ai_age_get() to authenticated;
+grant execute on function public.ai_age_set(text) to authenticated;
 
 notify pgrst, 'reload schema';

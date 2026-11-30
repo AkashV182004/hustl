@@ -27,7 +27,7 @@
   let debounce = null;
   // Set when the database doesn't have the Daily Track additions yet (supabase-update.sql not run):
   // priorities and notes then stay on this device, and everything else keeps syncing.
-  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false;
+  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
   const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays'];
   const missingCols = new Set();
@@ -37,7 +37,7 @@
     const col = m && (m[1] || m[2] || m[3]);
     return OPTIONAL_COLS.includes(col) && !missingCols.has(col) ? col : null;
   };
-  const missingTable = e => e && (e.code === '42P01' || e.code === 'PGRST205' || /not find the table|does not exist/.test(e.message || ''));
+  const missingTable = e => e && e.code !== '42703' && e.code !== 'PGRST204' && (e.code === '42P01' || e.code === 'PGRST205' || /not find the table|does not exist/.test(e.message || ''));
   let live = null;          // Realtime channels (one per table): tell this device the moment another device saves
   const outbox = new Set(); // ids of tasks changed locally and not yet pushed
 
@@ -100,8 +100,8 @@
 
   // Reminders and expenses: download only rows the server changed since last time (remembered per account), then
   // upload only rows the server doesn't have yet. false = this database doesn't have the table.
-  async function pullChanged(table, cols, uid, merge) {
-    const key = `cursor:${table}:${uid}`;
+  async function pullChanged(table, cols, uid, merge, name = table) {
+    const key = `cursor:${name}:${uid}`;
     const at = await H.store.get(key, null);
     let since = at ? new Date(new Date(at).getTime() - PULL_OVERLAP_MS).toISOString() : '1970-01-01T00:00:00.000Z', last = at;
     for (;;) {
@@ -215,9 +215,17 @@
 
       // 5) Reminder alarms: newer side wins per alarm, both ways.
       if (!noAlarmsTable) {
-        if (!(await pullChanged('alarms', 'id,text,due_at,done_at,deleted,updated_at', uid, H.mergeAlarms))) noAlarmsTable = true;
+        const COLS = 'id,text,due_at,done_at,deleted,updated_at';
+        let there = true;
+        if (!noRepeatAlarms) {   // (a new place-marker: read all reminders once, so how they repeat isn't missed)
+          try { there = await pullChanged('alarms', COLS + ',repeat,weekdays,starts_at,tz', uid, H.mergeAlarms, 'alarms2'); }
+          catch (e) { if (!((e.code === '42703' || e.code === 'PGRST204') && /repeat|weekdays|starts_at|tz/.test(e.message || ''))) throw e; noRepeatAlarms = true; }
+        }
+        if (noRepeatAlarms) there = await pullChanged('alarms', COLS, uid, H.mergeAlarms);
+        if (!there) noAlarmsTable = true;
         else await pushChanged('alarms', H.state.alarms,
-          a => ({ id: a.id, user_id: uid, text: a.text, due_at: a.due_at, done_at: a.done_at, deleted: !!a.deleted, updated_at: a.updated_at }), H.saveAlarms);
+          a => ({ id: a.id, user_id: uid, text: a.text, due_at: a.due_at, done_at: a.done_at, deleted: !!a.deleted, updated_at: a.updated_at,
+            ...(noRepeatAlarms ? {} : { repeat: a.repeat || null, weekdays: a.weekdays || null, starts_at: a.starts_at || null, tz: a.tz || null }) }), H.saveAlarms);
       }
 
       // 6) Money: expenses and the monthly budget, newer side wins, both ways.

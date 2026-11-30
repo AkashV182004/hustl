@@ -62,8 +62,8 @@
       <li><b>Account:</b> your username, display name and User ID. Your password is stored only in scrambled form (a bcrypt hash), and your recovery code only as a hash.</li>
       <li><b>Your lists:</b> tasks, streak, notes, reminders, spending, income, repeats, budget and your morning summary time.</li>
       <li><b>Chats:</b> messages and photos you send to friends, who follows whom, and people you blocked.</li>
-      <li><b>Notifications:</b> if you allow them, your device’s push address, its time zone and browser type.</li>
-      <li><b>Hustl AI:</b> how many messages you sent each day (for the daily limit). Hustl’s server passes the conversation on without storing it; it is kept only on your device.</li>
+      <li><b>Notifications:</b> if you allow them, your device’s push address, its time zone and browser type, and your notification choices.</li>
+      <li><b>Hustl AI:</b> whether you are 18 or over (not your date of birth), and how many messages you sent each day (for the daily limit). Hustl’s server passes the conversation on without storing it; it is kept only on your device.</li>
     </ul>
     <p>The sign-in service also records technical details such as IP address, browser and sign-in times, to keep accounts safe.</p>
   </section>
@@ -82,7 +82,7 @@
     <p>When you send Hustl AI a message, these go to Google’s Gemini service to get the answer: your recent messages in that conversation, any photo you attach, your tasks and reminders, and your local time.</p>
     <p>Your Money is <b>not</b> sent unless you turn on “Let Hustl AI see my Money” in Settings. Then totals for three months, your budget, repeats and the latest 30 expenses go along too. Amounts you mention in the conversation, or that are on a bill you photograph, are part of the conversation and are sent either way.</p>
     <p>Hustl currently uses Gemini’s free tier. Google says it uses what is sent on the free tier to improve its products, that people may read it, and not to send sensitive, confidential or personal information. So <b>leave such things out of what you send to Hustl AI</b>. See Google’s <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API terms</a>.</p>
-    <p>Google’s terms are for adults, so Hustl AI is meant for people aged 18 and over.</p>
+    <p>Google’s terms are for adults, so Hustl AI is for people aged 18 and over. It asks when you were born before you first use it; only whether you are old enough is kept.</p>
     <p>A “Search Google” button opens Google only when you tap it.</p>
   </section>
 
@@ -92,7 +92,7 @@
       <li><b>Supabase</b> keeps the database, photos and sign-in (servers in Ireland).</li>
       <li><b>GitHub Pages</b> delivers the app itself, and sees your IP address when you load it.</li>
       <li><b>Google</b> answers Hustl AI, as above.</li>
-      <li><b>Your browser’s push service</b> (Google, Apple, Mozilla or Microsoft) delivers notifications. Their content is encrypted, so the service can’t read it.</li>
+      <li><b>Your browser’s push service</b> (Google, Apple, Mozilla or Microsoft) delivers notifications. Their content (a reminder, or who wrote and what they said) is encrypted, so the service can’t read it. They can appear on your lock screen; Settings → Chat notifications can hide the text.</li>
     </ul>
   </section>
 
@@ -100,7 +100,7 @@
     <h2>How long it is kept</h2>
     <ul>
       <li><b>Chat messages:</b> deleted 7 days after they are sent. Photos can’t be opened after 7 days; the files are removed when the sender next uses Hustl.</li>
-      <li><b>Reports:</b> kept with the messages they include until they have been dealt with, or until either account is deleted.</li>
+      <li><b>Reports:</b> kept with the messages they include until the person who runs Hustl removes them, or until either account is deleted.</li>
       <li><b>Removed tasks, reminders and money entries:</b> marked as removed, so your other devices remove them too, and kept in that form until you delete your account.</li>
       <li><b>Everything else:</b> until you remove it or delete your account. Copies in providers’ logs can last a little longer.</li>
     </ul>

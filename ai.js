@@ -13,6 +13,7 @@
 
   let H = null, session = null;
   let log = [];      // [{ role: 'user' | 'model', text, photo?: dataURL, cards?: [{ ok, label }], error?, at }]
+  let age = 'unknown';      // 'adult' | 'minor' | 'ask' | 'unknown' (not checked yet, or a server without the check: it decides)
   let shareMoney = false;   // may Hustl AI see Money? Off until this account allows it on this device
   let photo = null;  // the photo waiting to be sent: { data: base64 JPEG, thumb: small dataURL }
   let busy = false;
@@ -26,6 +27,7 @@
     camMenu: $('#aiCamMenu'), camLive: $('#aiCamLive'), camPick: $('#aiCamPick'),
     lens: $('#lensDlg'), lensVideo: $('#lensVideo'), lensShot: $('#lensShot'), lensMsg: $('#lensMsg'), lensClose: $('#lensClose'),
     lensFlip: $('#lensFlip'), lensLive: $('#lensLive'), lensAfter: $('#lensAfter'), lensGallery: $('#lensGallery'), lensSnap: $('#lensSnap'),
+    age: $('#aiAge'), ageForm: $('#aiAgeForm'), ageMonth: $('#aiAgeMonth'), ageYear: $('#aiAgeYear'), ageMsg: $('#aiAgeMsg'), ageNo: $('#aiAgeNo'),
     sharePanel: $('#aiSharePanel'), share: $('#aiShareMoney'),
     lensRetake: $('#lensRetake'), lensAsk: $('#lensAsk'), lensSearch: $('#lensSearch'),
   };
@@ -47,7 +49,7 @@
       when: t.daily ? (t.weekdays ? 'every ' + H.maskText(t.weekdays) : 'every day') : t.day && t.day < H.dayKey() ? 'unfinished from ' + t.day : H.isLater(t) ? t.day : 'today' }));
     const dayAgo = Date.now() - 864e5;
     const reminders = H.state.alarms.filter(a => !a.deleted && (!a.done_at || Date.parse(a.done_at) > dayAgo))
-      .map(a => ({ id: a.id, text: a.text, due_at: localISO(new Date(a.due_at)), done: !!a.done_at }));
+      .map(a => ({ id: a.id, text: a.text, due_at: localISO(new Date(a.due_at)), done: !!a.done_at, ...(a.repeat ? { repeats: H.repeatText(a) } : {}) }));
     return { now: localISO(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders, money: shareMoney ? moneyContext() : null, money_shared: shareMoney };
   }
   // Totals for this month and the two before, the budget, repeats and the latest entries.
@@ -116,8 +118,10 @@
     if (name === 'add_reminder') {
       const due = new Date(args.due_at);
       if (!text || isNaN(due)) return { ok: false, label: 'Couldn’t set that reminder (no clear time)' };
-      const r = await H.addAlarm(text, due);
-      return r.error ? { ok: false, label: r.error } : { ok: true, label: `⏰ Reminder set: ${r.alarm.text} · ${fmtWhen.format(due)}` };
+      const WD = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+      const weekdays = (Array.isArray(args.weekdays) ? args.weekdays : []).reduce((m, d) => { const i = WD.indexOf(String(d).toLowerCase().slice(0, 3)); return i < 0 ? m : m | (1 << i); }, 0);
+      const r = await H.addAlarm(text, due, { repeat: args.repeat || (weekdays ? 'week' : null), weekdays });
+      return r.error ? { ok: false, label: r.error } : { ok: true, label: `⏰ Reminder set: ${r.alarm.text} · ${fmtWhen.format(new Date(r.alarm.due_at))}${r.alarm.repeat ? ` · ↻ ${H.repeatText(r.alarm)}` : ''}` };
     }
     if (name === 'delete_reminder') {
       const a = H.state.alarms.find(x => x.id === args.reminder_id && !x.deleted);
@@ -282,6 +286,7 @@
     if (!navigator.onLine) return H.toast('Scanning a bill needs an internet connection.');
     if (busy) return H.toast('Hustl AI is still answering. Try again in a moment.');
     await H.openScreen('ai');
+    if (age === 'ask' || age === 'minor') return;   // the AI tab asks first
     await openLens({ bill: true });
   }
 
@@ -291,6 +296,7 @@
     const pic = textIn == null ? photo : null;   // suggestion chips never carry the waiting photo
     if ((!text && !pic) || busy) return;
     if (!session) return render();
+    if (age === 'ask' || age === 'minor') return render();
     if (!navigator.onLine) return H.toast('Hustl AI needs an internet connection.');
     if (textIn == null) { els.text.value = ''; grow(); }
     if (pic) { photo = null; showAttach(); }
@@ -304,6 +310,7 @@
         body: JSON.stringify({ messages: history(), context: context(), ...(pic ? { image: { mime: 'image/jpeg', data: pic.data } } : {}) }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 403 && data.error === 'age') { await checkAge(); }
       if (!res.ok) reply = { role: 'model', error: true, text: data.message || (res.status === 404 ? 'Hustl AI isn’t set up yet.' : 'Hustl AI had a problem. Please try again.') };
       else {
         const cards = [];
@@ -374,7 +381,10 @@
   function render(opts = {}) {
     const signedIn = !!session;
     els.signedOut.hidden = signedIn;
-    els.chat.hidden = !signedIn;
+    const gate = signedIn && (age === 'ask' || age === 'minor');
+    els.age.hidden = !gate;
+    els.ageForm.hidden = age !== 'ask'; els.ageNo.hidden = age !== 'minor';
+    els.chat.hidden = !signedIn || gate;
     els.offline.hidden = navigator.onLine;
     if (!signedIn) return;
     const items = log.map(bubble);
@@ -402,16 +412,52 @@
   function grow() { els.text.style.height = 'auto'; els.text.style.height = Math.min(els.text.scrollHeight, 140) + 'px'; }
 
   /* ---------------- Boot ---------------- */
+  /* ---------------- 18 and over (Google's terms) ---------------- */
+  // Asked once per account. The server works out and keeps only yes or no, and refuses without a yes.
+  async function checkAge() {
+    if (!session) { age = 'unknown'; return; }
+    const uid = session.user.id, sb = window.HustlSync && window.HustlSync.client;
+    if ((await H.store.get('aiAdult:' + uid, false)) === true) age = 'adult';
+    if (!sb || !navigator.onLine) return;
+    try {
+      const { data, error } = await sb.rpc('ai_age_get');
+      if (!session || session.user.id !== uid) return;
+      if (error) { if (age !== 'adult') age = 'unknown'; }
+      else { age = data === 'adult' || data === 'minor' ? data : 'ask'; await H.store.set('aiAdult:' + uid, age === 'adult'); }
+    } catch {}
+    render();
+  }
+  async function answerAge(e) {
+    e.preventDefault();
+    const m = els.ageMonth.value, y = els.ageYear.value.trim();
+    const now = new Date();
+    if (!m || !/^\d{4}$/.test(y) || +y < 1900 || +y > now.getFullYear() || (+y === now.getFullYear() && +m > now.getMonth() + 1)) { els.ageMsg.textContent = 'Choose your month and year of birth.'; return; }
+    if (!navigator.onLine) { els.ageMsg.textContent = 'You’re offline. Reconnect and try again.'; return; }
+    const uid = session && session.user.id, btn = els.ageForm.querySelector('button');
+    if (!uid || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const { data, error } = await window.HustlSync.client.rpc('ai_age_set', { p_birth: `${y}-${m}` });
+      if (error || !session || session.user.id !== uid) { els.ageMsg.textContent = 'That didn’t work. Please try again.'; return; }
+      age = data === 'adult' ? 'adult' : 'minor';
+      await H.store.set('aiAdult:' + uid, age === 'adult');
+      els.ageForm.reset(); els.ageMsg.textContent = '';
+      render();
+    } catch { els.ageMsg.textContent = 'Couldn’t reach the server. Please try again.'; }
+    finally { btn.disabled = false; }
+  }
+
   async function onAuth(s) {
     const was = session && session.user.id;
     session = s || null;
     if (session && session.user.id === was) return;
     photo = null; showAttach();
-    shareMoney = false;
+    shareMoney = false; age = 'unknown';
     if (session) { const uid = session.user.id, on = (await H.store.get('aiMoney:' + uid, false)) === true; if (session && session.user.id === uid) shareMoney = on; }
     els.sharePanel.hidden = !session;
     els.share.checked = shareMoney;
     await load();
+    await checkAge();
   }
   addEventListener('hustl:auth', e => { if (H) onAuth(e.detail.session); });
 
@@ -455,6 +501,8 @@
       await usePhoto(els.photoInput.files && els.photoInput.files[0]);
       if (bill && photo) sendBill();
     });
+    els.ageForm.addEventListener('submit', answerAge);
+    addEventListener('online', () => { if (session && age !== 'adult') checkAge(); });
     els.share.addEventListener('change', async () => {
       if (!session) return;
       shareMoney = els.share.checked;

@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.17.0">
+  <link rel="stylesheet" href="styles.css?v=2.18.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -210,6 +210,15 @@
                     <div class="alarm-when">
                       <label for="alarmAt" class="sr-only">Date and time</label>
                       <input id="alarmAt" class="alarm-at" type="datetime-local" step="60">
+                      <label for="alarmRepeat" class="sr-only">Repeat</label>
+                      <select id="alarmRepeat" class="alarm-at alarm-rep">
+                        <option value="">No repeat</option>
+                        <option value="day">↻ Every day</option>
+                        <option value="week">↻ Weekly, on…</option>
+                        <option value="month">↻ Every month</option>
+                        <option value="year">↻ Every year</option>
+                      </select>
+                      <div class="day-row" id="alarmDays" role="group" aria-label="Days" hidden></div>
                       <button class="btn small alarm-set" type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.6M5 4.5L2.8 6.7M19 4.5l2.2 2.2"/></svg>Set alarm</button>
                     </div>
                   </form>
@@ -379,6 +388,24 @@
           <p class="hand big">Sign in to talk to Hustl AI.</p>
           <p class="note">It plans your day, adds tasks and reminders, and ticks things off for you.</p>
           <button class="btn" type="button" id="aiGoSignIn">Sign in from Settings</button>
+        </div>
+        <div class="panel postcard" id="aiAge" hidden>
+          <form id="aiAgeForm" novalidate>
+            <p class="hand big">One question first: when were you born?</p>
+            <p class="note">Hustl AI has an age limit. Only whether you’re old enough is kept, not the date.</p>
+            <div class="field-row">
+              <label class="sr-only" for="aiAgeMonth">Month</label>
+              <select id="aiAgeMonth" class="field"><option value="">Month</option><option value="01">January</option><option value="02">February</option><option value="03">March</option><option value="04">April</option><option value="05">May</option><option value="06">June</option><option value="07">July</option><option value="08">August</option><option value="09">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select>
+              <label class="sr-only" for="aiAgeYear">Year</label>
+              <input id="aiAgeYear" class="field" type="text" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="Year">
+            </div>
+            <p class="dlg-msg" id="aiAgeMsg" role="alert"></p>
+            <button class="btn" type="submit">Continue</button>
+          </form>
+          <div id="aiAgeNo" hidden>
+            <p class="hand big">Hustl AI is for people aged 18 and over.</p>
+            <p class="note">Everything else in Hustl works as usual: your lists, reminders, Money and chats.</p>
+          </div>
         </div>
         <div class="ai-chat" id="aiChat">
           <p class="note offline-msg" id="aiOffline" hidden>Radio's off… Hustl AI needs an internet connection.</p>
@@ -584,6 +611,28 @@
           <p class="note spaced" id="summaryNote"></p>
         </div>
 
+        <div class="panel" id="notifyPanel" hidden>
+          <h3>Chat notifications</h3>
+          <label class="toggle">
+            <input type="checkbox" id="notifyChat">
+            <span class="toggle-switch" aria-hidden="true"></span>
+            <span>Tell me about new messages <small>Even when Hustl is closed, on each device where notifications are on.</small></span>
+          </label>
+          <label class="toggle" id="notifyPreviewRow">
+            <input type="checkbox" id="notifyPreview">
+            <span class="toggle-switch" aria-hidden="true"></span>
+            <span>Show what they say <small>Off: just “New message” and who it’s from.</small></span>
+          </label>
+          <p class="note spaced" id="notifyNote"></p>
+          <button class="btn ghost small" type="button" id="notifyAllow" hidden>Allow notifications</button>
+        </div>
+
+        <div class="panel" id="reportsPanel" hidden>
+          <h3>Reports <span id="reportsCount"></span></h3>
+          <p class="note" id="reportsNone">Nothing to look at.</p>
+          <ul class="reports-list" id="reportsList"></ul>
+        </div>
+
         <div class="panel" id="aiSharePanel" hidden>
           <h3>Hustl AI</h3>
           <label class="toggle">
@@ -740,8 +789,17 @@
       <h3 id="alarmEditTitle">Edit reminder</h3>
       <label class="field-label" for="alarmEditText">Remind me to</label>
       <input id="alarmEditText" class="field" type="text" maxlength="200" autocomplete="off" enterkeyhint="done">
-      <label class="field-label" for="alarmEditAt">Date and time</label>
+      <label class="field-label" for="alarmEditAt">Next time</label>
       <input id="alarmEditAt" class="field" type="datetime-local" step="60">
+      <label class="field-label" for="alarmEditRepeat">Repeat</label>
+      <select id="alarmEditRepeat" class="field">
+                        <option value="">No repeat</option>
+                        <option value="day">↻ Every day</option>
+                        <option value="week">↻ Weekly, on…</option>
+                        <option value="month">↻ Every month</option>
+                        <option value="year">↻ Every year</option>
+      </select>
+      <div class="day-row spaced" id="alarmEditDays" role="group" aria-label="Days" hidden></div>
       <p class="dlg-msg" id="alarmEditMsg" role="alert"></p>
       <div class="row end">
         <button class="btn ghost" type="button" id="alarmEditCancel">Cancel</button>
@@ -934,16 +992,17 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.17.0"></script>
+  <script src="config.js?v=2.18.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.17.0" defer></script>
-  <script src="sync.js?v=2.17.0" defer></script>
-  <script src="chat.js?v=2.17.0" defer></script>
-  <script src="ai.js?v=2.17.0" defer></script>
-  <script src="money.js?v=2.17.0" defer></script>
-  <script src="account.js?v=2.17.0" defer></script>
-  <script src="summary.js?v=2.17.0" defer></script>
-  <script src="search.js?v=2.17.0" defer></script>
-  <script src="lock.js?v=2.17.0" defer></script>
+  <script src="app.js?v=2.18.0" defer></script>
+  <script src="sync.js?v=2.18.0" defer></script>
+  <script src="chat.js?v=2.18.0" defer></script>
+  <script src="ai.js?v=2.18.0" defer></script>
+  <script src="money.js?v=2.18.0" defer></script>
+  <script src="account.js?v=2.18.0" defer></script>
+  <script src="summary.js?v=2.18.0" defer></script>
+  <script src="notify.js?v=2.18.0" defer></script>
+  <script src="search.js?v=2.18.0" defer></script>
+  <script src="lock.js?v=2.18.0" defer></script>
 </body>
 </html>
