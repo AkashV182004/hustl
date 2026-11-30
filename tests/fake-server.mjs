@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), summary: new Map(), follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -100,6 +100,12 @@ export function createFakeServer() {
         const h = String(p.args.p_handle || '').trim().toLowerCase();
         return { data: [...db.profiles.values()].filter(x => x.handle === h).map(x => ({ ...x })) };
       }
+      if (p.fn === 'summary_save' && !api.oldSchema) {
+        const { p_enabled, p_at, p_tz } = p.args;
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p_at)) return { error: { message: 'invalid time' } };
+        db.summary.set(uid, { user_id: uid, enabled: p_enabled, send_at: p_at + ':00', tz: p_tz });
+        return { data: null };
+      }
       if (p.fn === 'my_expired_media') {
         return { data: [...db.files.entries()].filter(([name, f]) => name.split('/')[0] === uid && Date.parse(f.created_at) < Date.now() - WEEK).map(([name]) => name) };
       }
@@ -136,7 +142,7 @@ export function createFakeServer() {
     const { table, filters = [] } = p;
     if (table === 'tasks') {
       if (api.oldSchema) {   // a database from before the priority / daily-task updates
-        const col = ['priority', 'daily', 'day'].find(c => new RegExp('\\b' + c + '\\b').test(p.columns || '') || (p.rows || []).some(r => c in r));
+        const col = ['priority', 'daily', 'day', 'weekdays'].find(c => new RegExp('\\b' + c + '\\b').test(p.columns || '') || (p.rows || []).some(r => c in r));
         if (col) return { error: { code: 'PGRST204', message: `Could not find the '${col}' column of 'tasks' in the schema cache` } };
       }
       if (p.op === 'select') {
@@ -207,6 +213,10 @@ export function createFakeServer() {
         }
         return { data: null };
       }
+    }
+    if (table === 'summary_prefs') {
+      if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.summary_prefs' in the schema cache" } };
+      if (p.op === 'select') return { data: [...db.summary.values()].filter(r => r.user_id === uid).map(({ user_id, ...r }) => r) };
     }
     if (table === 'money_budget') {
       if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.money_budget' in the schema cache" } };

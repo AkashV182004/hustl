@@ -1,6 +1,6 @@
 // The "push" server function's logic (supabase/functions/push/core.mjs) with a stand-in database.
 // Run: node tests/pushfn.mjs
-import { handle, whenText } from '../supabase/functions/push/core.mjs';
+import { handle, whenText, summaryMessage } from '../supabase/functions/push/core.mjs';
 
 let failures = 0;
 const ok = (c, m) => { console.log(`${c ? '  ✓' : '  ✗'} ${m}`); if (!c) failures++; };
@@ -19,7 +19,9 @@ let subs = [
   { user_id: 'u1', endpoint: 'https://push.example/old', p256dh: 'k', auth: 'a', tz: 'UTC' },
   { user_id: 'u2', endpoint: 'https://push.example/maya', p256dh: 'k', auth: 'a', tz: 'Europe/London' },
 ];
+let summaries = [];
 const db = {
+  async claimSummaries() { const s = summaries; summaries = []; return s; },
   async dueAlarms(nowISO) { return alarms.filter(a => !a.done_at && !a.deleted && a.due_at <= nowISO).map(a => ({ ...a })); },
   async markPushed(id, at) { alarms.find(a => a.id === id).pushed_at = at; },
   async subscriptionsFor(u) { return subs.filter(s => s.user_id === u); },
@@ -49,6 +51,20 @@ ok(r.sent === 5, `count of messages delivered (${r.sent})`);
 pushes = [];
 r = await (await call({ type: 'due' }, { 'x-cron-secret': 's3cret' })).json();
 ok(pushes.length === 0, 'the next run does not send the same reminders again');
+
+console.log('\n▶ morning summaries');
+summaries = [{ user_id: 'u1', tasks: 5, priorities: 2, unfinished: 1, reminders: 1, first_items: ['Pay rent', 'Gym', 'x'.repeat(90)] }, { user_id: 'u2', tasks: 0, priorities: 0, unfinished: 0, reminders: 0, first_items: null }];
+pushes = [];
+r = await (await call({ type: 'due' }, { 'x-cron-secret': 's3cret' })).json();
+ok(pushes.length === 2 && pushes.every(x => x.title === '☀️ Good morning' && x.kind === 'summary' && x.tag === 'summary') && pushes.every(x => !x.to.endsWith('/maya')), 'goes to each of the person’s devices; a day with nothing on is skipped');
+ok(pushes[0].body.split('\n')[0] === '5 tasks today, 2 top priorities and 1 reminder' && pushes[0].body.includes('\n• Pay rent\n• Gym\n') && pushes[0].body.endsWith('\n1 unfinished task from earlier') && pushes[0].body.length < 240, 'says what’s on, and the first few');
+ok(summaryMessage({ tasks: 1, priorities: 0, unfinished: 0, reminders: 0, first_items: ['{when} {x}'] }).body === '1 task today\n• {when} {x}', 'one task; odd text is left alone');
+ok(summaryMessage({ tasks: 0, priorities: 0, unfinished: 2, reminders: 0 }).body === 'Nothing planned yet\n2 unfinished tasks from earlier', 'only unfinished ones → mentions them');
+const realClaim = db.claimSummaries; db.claimSummaries = async () => { throw new Error('database busy'); };
+alarms.push({ id: 'a9', user_id: 'u2', text: 'Still rings', due_at: iso(-0.1), pushed_at: null, done_at: null, deleted: false });
+pushes = [];
+ok((await call({ type: 'due' }, { 'x-cron-secret': 's3cret' })).status === 200 && pushes.some(x => x.alarm === 'a9'), 'a problem with summaries never holds up reminders');
+db.claimSummaries = realClaim;
 
 console.log('\n▶ "new reminder" for your other devices');
 ok((await call({ type: 'added', alarm_id: 'a2' })).status === 401, 'not signed in: refused');

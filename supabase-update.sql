@@ -1,4 +1,4 @@
--- Hustl update 2.13 (account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.14 (weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -366,5 +366,81 @@ grant execute on function public.account_reset_password(text, text, text) to ano
 -- Syncing only what changed since last time looks rows up by owner and server time.
 create index if not exists expenses_user_changed_idx on public.expenses (user_id, server_updated_at);
 create index if not exists alarms_user_changed_idx on public.alarms (user_id, server_updated_at);
+
+-- ---------------------------------------------------------------------
+-- WEEKLY REPEATS — a daily task can come back only on chosen weekdays:
+-- a bit mask (1 = Sunday, 2 = Monday … 64 = Saturday); null = every day.
+-- ---------------------------------------------------------------------
+alter table public.tasks add column if not exists weekdays smallint check (weekdays between 1 and 127);
+
+-- ---------------------------------------------------------------------
+-- MORNING SUMMARY — one notification a day with what's on, at the time the person chose (their own time zone).
+-- The "push" Edge Function claims the ones that are due on its 30-second run, so each goes out once.
+-- ---------------------------------------------------------------------
+create table if not exists public.summary_prefs (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  enabled    boolean not null default false,
+  send_at    time not null default '08:00',
+  tz         text not null default 'UTC',
+  last_sent  date,
+  updated_at timestamptz not null default now()
+);
+alter table public.summary_prefs enable row level security;
+revoke all on public.summary_prefs from anon, authenticated;
+grant select on public.summary_prefs to authenticated;
+drop policy if exists "summary_prefs: read own" on public.summary_prefs;
+create policy "summary_prefs: read own" on public.summary_prefs for select to authenticated
+  using (user_id = (select auth.uid()));
+
+-- Saves my choice (checked here). If today's time has already passed, the first one comes tomorrow.
+create or replace function public.summary_save(p_enabled boolean, p_at text, p_tz text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare t time; local_now timestamp;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  if coalesce(p_at, '') !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then raise exception 'invalid time' using errcode = '22023'; end if;
+  if not exists (select 1 from pg_catalog.pg_timezone_names z where z.name = p_tz) then raise exception 'invalid time zone' using errcode = '22023'; end if;
+  t := p_at::time;
+  local_now := now() at time zone p_tz;
+  insert into public.summary_prefs as s (user_id, enabled, send_at, tz, last_sent, updated_at)
+  values (auth.uid(), coalesce(p_enabled, false), t, p_tz, case when local_now::time >= t then local_now::date end, now())
+  on conflict (user_id) do update set enabled = excluded.enabled, send_at = excluded.send_at, tz = excluded.tz, updated_at = now(),
+    last_sent = case when s.enabled and s.send_at = excluded.send_at and excluded.enabled then s.last_sent else coalesce(excluded.last_sent, s.last_sent) end;
+end $$;
+revoke all on function public.summary_save(boolean, text, text) from public, anon;
+grant execute on function public.summary_save(boolean, text, text) to authenticated;
+
+-- Server only: marks every summary that is due now (up to 2 hours late) as sent, and returns what it should say.
+create or replace function public.claim_morning_summaries()
+returns table (user_id uuid, tasks integer, priorities integer, unfinished integer, reminders integer, first_items text[])
+language sql security definer set search_path = '' as $$
+  with local as (
+    select p.user_id, p.tz, p.send_at, (now() at time zone p.tz) as l from public.summary_prefs p where p.enabled
+  ), due as (
+    update public.summary_prefs p set last_sent = x.l::date
+      from local x
+      where p.user_id = x.user_id and p.last_sent is distinct from x.l::date
+        and x.l >= x.l::date + x.send_at and x.l < x.l::date + x.send_at + interval '2 hours'
+      returning p.user_id, p.tz, x.l::date as d
+  ), open_tasks as (
+    select due.user_id, t.text, t.priority, t.created_at
+      from due join public.tasks t on t.user_id = due.user_id and not t.deleted
+      where (t.daily and (t.weekdays is null or (t.weekdays >> extract(dow from due.d)::int) & 1 = 1)
+                     and (t.done_at is null or (t.done_at at time zone due.tz)::date <> due.d))
+         or (not t.daily and t.day = due.d and t.done_at is null)
+  )
+  select due.user_id,
+    (select count(*)::int from open_tasks o where o.user_id = due.user_id),
+    (select count(*)::int from open_tasks o where o.user_id = due.user_id and o.priority),
+    (select count(*)::int from public.tasks t where t.user_id = due.user_id and not t.deleted and not t.daily and t.done_at is null
+       and t.day < due.d and t.day >= due.d - 7),
+    (select count(*)::int from public.alarms a where a.user_id = due.user_id and not a.deleted and a.done_at is null
+       and (a.due_at at time zone due.tz)::date = due.d),
+    (select array_agg(z.text) from (select o.text from open_tasks o where o.user_id = due.user_id
+       order by o.priority desc, o.created_at limit 3) z)
+  from due;
+$$;
+revoke all on function public.claim_morning_summaries() from public, anon, authenticated;
+grant execute on function public.claim_morning_summaries() to service_role;
 
 notify pgrst, 'reload schema';

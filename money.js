@@ -269,6 +269,16 @@
     render();
   }
 
-  window.HustlMoney = { render, get view() { return view; }, set view(v) { view = v; render(); } };
+  // From search: the right month, with the expense pointed out.
+  async function show(id) {
+    const e = H.state.expenses.find(x => x.id === id && !x.deleted);
+    if (!e) return;
+    await H.openScreen('money');
+    view = e.spent_on.slice(0, 7);
+    render();
+    H.flash(els.list.querySelector(`[data-id="${CSS.escape(id)}"]`));
+  }
+
+  window.HustlMoney = { show, cats: CATS, render, get view() { return view; }, set view(v) { view = v; render(); } };
   init();
 })();

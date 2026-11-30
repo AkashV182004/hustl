@@ -133,8 +133,13 @@ There is no email, so a **recovery code** is the way back in after a forgotten p
 - **Change password** signs out your other devices. **Delete my account** removes everything on the server and this device.
 - All of these ask for the password (or the code); 5 wrong passwords mean a 15-minute wait. See `account_*` in `supabase.sql`.
 
-## Editing
-Tap a task to fix its words or switch it between just today and daily; tap a reminder to change its words or time.
+## Planning, repeats and search
+- Adding a task asks **Just today**, **Tomorrow**, **Pick a date**, **Daily** or **Weekly** (chosen weekdays). Planned tasks wait under **Later**.
+- Unfinished tasks from earlier days wait in a card: move the ticked ones to today, clear the rest (cleared by themselves after a week).
+- **Search** (top right, Ctrl+K on computers) covers tasks, reminders, notes, spending, chats and Hustl AI, on the device.
+- **Morning summary** (Settings): one notification a day at the time you choose, in your own time zone. `summary_prefs` and
+  `claim_morning_summaries` in `supabase.sql`; sent by the `push` function's 30-second run.
+- Tap a task to change its words, date or repeat; tap a reminder to change its words or time.
 
 ## Money (the expense tracker tab)
 Track what you spend each month, in rupees.

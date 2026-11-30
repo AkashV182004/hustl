@@ -50,10 +50,12 @@ export function imagePart(image) {
 
 // What Hustl AI can do. The app checks every request again before acting on it.
 export const TOOLS = [
-  { name: 'add_task', description: 'Add a task to the "Tasks to Complete" list. daily=true for something to do every day (it comes back unticked each morning until removed); otherwise it is just for today and is cleared at midnight. priority=true puts it in Top Priorities (at most 6 open).',
+  { name: 'add_task', description: 'Add a task to the "Tasks to Complete" list. daily=true for something to do every day (it comes back unticked each morning until removed); otherwise it belongs to one day: today, or the date in day (planned ahead). weekdays makes it come back only on those days of the week. priority=true puts it in Top Priorities (at most 6 open).',
     parametersJsonSchema: { type: 'object', properties: {
       text: { type: 'string', description: 'The task, short and clear (max 200 characters).' },
-      daily: { type: 'boolean', description: 'true = every day; false = just today.' },
+      daily: { type: 'boolean', description: 'true = every day; false = one day.' },
+      day: { type: 'string', description: 'For a one-day task on another day: the date as YYYY-MM-DD (today or later). Leave out for today.' },
+      weekdays: { type: 'array', items: { type: 'string', enum: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] }, description: 'For a task that repeats only on some days of the week. Leave out otherwise.' },
       priority: { type: 'boolean', description: 'true = a top priority.' } }, required: ['text'] } },
   { name: 'complete_task', description: 'Tick a task as done for today.',
     parametersJsonSchema: { type: 'object', properties: { task_id: { type: 'string', description: 'The id of an existing task from the list.' } }, required: ['task_id'] } },
@@ -79,7 +81,7 @@ const clip = (s, n) => String(s ?? '').slice(0, n);
 /** The instructions for the model: who it is, the time, and the person's lists (as data). */
 export function systemPrompt(context = {}) {
   const tasks = (Array.isArray(context.tasks) ? context.tasks : []).slice(0, MAX_ITEMS).map(t => ({
-    id: clip(t.id, 64), text: clip(t.text, 200), done_today: !!t.done, daily: !!t.daily, priority: !!t.priority }));
+    id: clip(t.id, 64), text: clip(t.text, 200), done_today: !!t.done, daily: !!t.daily, priority: !!t.priority, when: clip(t.when, 40) || undefined }));
   const reminders = (Array.isArray(context.reminders) ? context.reminders : []).slice(0, MAX_ITEMS).map(r => ({
     id: clip(r.id, 64), text: clip(r.text, 200), due_at: clip(r.due_at, 40), done: !!r.done }));
   return [
@@ -90,7 +92,8 @@ export function systemPrompt(context = {}) {
     'You can change their lists with the tools. Use a tool only when they ask for a change (or clearly agree to one you suggested);',
     'never say you did something unless you called the tool for it. To act on an existing task or reminder, use its id from the lists below.',
     'For a reminder you need a date and time: if they did not give one, ask. Interpret times in their time zone and give due_at with their UTC offset.',
-    'A "daily" task comes back every day; anything else is just for today. If unclear whether something is daily, assume just today.',
+    'A "daily" task comes back every day, or only on chosen weekdays; any other task belongs to one day ("when" in the list says which). If unclear, assume just today.',
+    'Work out dates such as "tomorrow" or "next Friday" from the time below. "Unfinished" tasks are left over from an earlier day.',
     '',
     'They may send a photo (taken with the camera or chosen from the phone). Look at it carefully and answer what they asked;',
     'if they sent it without a question, say briefly what it shows and anything useful about it. Read any text in it accurately.',

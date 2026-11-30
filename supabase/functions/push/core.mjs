@@ -1,12 +1,13 @@
 // The "push" function's logic, kept free of Supabase/Deno specifics so tests/pushfn.mjs can run it in Node.
 //
 //   POST {"type":"due"}    — from the database's schedule (every 30 s), with the x-cron-secret header:
-//                            push every reminder that has just come due to all of its owner's devices.
+//                            push every reminder that has just come due to all of its owner's devices,
+//                            and the morning summaries whose time has come.
 //   POST {"type":"added", "alarm_id", "endpoint"} — from the app, signed in: tell the owner's other devices
 //                            that a reminder was added (the device that added it is left out).
 //
 // ctx = { db, send(subscription, message), env: { CRON_SECRET }, now() }
-// db  = { dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
+// db  = { claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
 //         userFromToken(jwt), alarmFor(id, userId) }
 
 export const CORS = {
@@ -29,7 +30,7 @@ async function pushToAll(ctx, subs, message) {
   let sent = 0;
   for (const sub of subs) {
     try {
-      const r = await ctx.send(sub, { ...message, body: message.body.replace('{when}', whenText(message.due_at, sub.tz)) });
+      const r = await ctx.send(sub, { ...message, body: message.due_at ? message.body.replace('{when}', whenText(message.due_at, sub.tz)) : message.body });
       if (r.gone) await ctx.db.deleteSubscription(sub.endpoint);
       else if (r.status >= 200 && r.status < 300) sent++;
     } catch (e) {
@@ -52,6 +53,26 @@ export async function sendDue(ctx) {
   return { due: due.length, sent };
 }
 
+// "5 tasks today, 2 top priorities and 1 reminder" + the first few. null = nothing on, so nothing is sent.
+export function summaryMessage(s) {
+  const n = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : null);
+  const parts = [n(s.tasks, 'task today', 'tasks today'), n(s.priorities, 'top priority', 'top priorities'), n(s.reminders, 'reminder', 'reminders')].filter(Boolean);
+  if (!parts.length && !s.unfinished) return null;
+  const line = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || 'Nothing planned yet';
+  const items = (s.first_items || []).slice(0, 3).map(t => `• ${String(t).length > 60 ? String(t).slice(0, 59) + '…' : t}`);
+  const left = s.unfinished ? [`${n(s.unfinished, 'unfinished task', 'unfinished tasks')} from earlier`] : [];
+  return { kind: 'summary', title: '☀️ Good morning', body: [line, ...items, ...left].join('\n'), tag: 'summary' };
+}
+
+export async function sendSummaries(ctx) {
+  let sent = 0;
+  for (const s of await ctx.db.claimSummaries()) {   // claimed = marked as sent for today, so never twice
+    const message = summaryMessage(s);
+    if (message) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(s.user_id), message);
+  }
+  return sent;
+}
+
 export async function handle(req, ctx) {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
@@ -60,7 +81,9 @@ export async function handle(req, ctx) {
 
   if (body.type === 'due') {
     if (!ctx.env.CRON_SECRET || req.headers.get('x-cron-secret') !== ctx.env.CRON_SECRET) return json({ error: 'forbidden' }, 403);
-    return json(await sendDue(ctx));
+    const out = await sendDue(ctx);
+    try { out.summaries = await sendSummaries(ctx); } catch (e) { console.error('summaries', e && e.message); }   // never holds up reminders
+    return json(out);
   }
 
   if (body.type === 'added') {

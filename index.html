@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.13.0">
+  <link rel="stylesheet" href="styles.css?v=2.14.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -83,6 +83,9 @@
           <div class="utility">
             <span id="onair" class="onair" data-state="offline" role="status" title="Saved on this device"><i class="bulb"></i><b>ON AIR</b><span class="onair-label">Local</span></span>
             <button id="installBtn" class="btn small" hidden>Install</button>
+            <button id="searchBtn" class="icon-btn" type="button" aria-label="Search" title="Search">
+              <svg class="ico-search" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
+            </button>
             <button id="lampBtn" class="icon-btn lamp" aria-label="Toggle late night mode" aria-pressed="false">
               <svg viewBox="0 0 32 40" aria-hidden="true"><path class="glow" d="M3 18h26l-6 14H9z"/><path class="shade" d="M9 4h14l6 14H3z"/><rect class="pole" x="15" y="18" width="2" height="15"/><rect class="pole" x="9" y="33" width="14" height="4" rx="2"/><path class="chain" d="M24 18v7"/><circle class="chain" cx="24" cy="26.5" r="1.6"/></svg>
             </button>
@@ -106,6 +109,12 @@
 
       <!-- ============ TASKS ============ -->
       <section id="screen-tasks" class="screen tasks-screen" aria-label="Tasks">
+        <!-- Not finished yesterday: move to today, or clear -->
+        <aside class="carry" id="carryCard" aria-labelledby="carryTitle" hidden>
+          <b id="carryTitle"></b>
+          <ul id="carryList"></ul>
+          <div class="row end"><button class="btn small" type="button" id="carryGo"></button></div>
+        </aside>
         <!-- Phones: install Hustl, then turn on reminder alarms (hidden when there's nothing to do) -->
         <aside class="phone-card" id="phoneCard" hidden>
           <svg class="phone-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>
@@ -141,9 +150,10 @@
                   <button role="tab" class="ftab" data-filter="active" aria-selected="true">To do</button>
                   <button role="tab" class="ftab" data-filter="done" aria-selected="false">Done</button>
                   <button role="tab" class="ftab" data-filter="all" aria-selected="false">All</button>
+                  <button role="tab" class="ftab" data-filter="later" aria-selected="false">Later</button>
                 </div>
                 <ul class="task-list j-lines" id="taskList" aria-live="polite"></ul>
-                <form class="j-add" id="addForm" autocomplete="off">
+                <form class="j-add" id="addForm" autocomplete="off" novalidate>
                   <span class="j-box" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="box" d="M4.5 4.5h15v15h-15z"/><path class="tick" d="M7.5 12.5l3.2 3.2 6.3-7.4"/></svg></span>
                   <label for="taskInput" class="sr-only">New task</label>
                   <input id="taskInput" class="j-input" type="text" maxlength="500" placeholder="Write a list item…" enterkeyhint="done">
@@ -151,7 +161,15 @@
                   <div class="kind-row" role="radiogroup" aria-label="Add as">
                     <span class="kind-label">Add as:</span>
                     <button class="kind-btn" type="button" role="radio" data-kind="once" aria-checked="true">Just today</button>
+                    <button class="kind-btn" type="button" role="radio" data-kind="tomorrow" aria-checked="false">Tomorrow</button>
+                    <button class="kind-btn" type="button" role="radio" data-kind="date" aria-checked="false">📅 Pick a date</button>
                     <button class="kind-btn" type="button" role="radio" data-kind="daily" aria-checked="false">↻ Daily task</button>
+                    <button class="kind-btn" type="button" role="radio" data-kind="weekly" aria-checked="false">↻ Weekly</button>
+                    <div class="kind-more">
+                      <input id="kindDate" class="alarm-at" type="date" aria-label="Date" hidden>
+                      <div class="day-row" id="kindDays" role="group" aria-label="Days" hidden></div>
+                      <button class="btn small" type="submit" id="kindAdd" hidden>Add</button>
+                    </div>
                   </div>
                 </form>
                 <p class="empty" id="emptyState" hidden>Quiet page… write your first task above ✒️</p>
@@ -515,6 +533,20 @@
           </label>
         </div>
 
+        <div class="panel" id="summaryPanel" hidden>
+          <h3>Morning summary</h3>
+          <label class="toggle">
+            <input type="checkbox" id="summaryToggle">
+            <span class="toggle-switch" aria-hidden="true"></span>
+            <span>Tell me what’s on today <small>One notification each morning, even when Hustl is closed.</small></span>
+          </label>
+          <div id="summaryRow" hidden>
+            <label class="field-label" for="summaryTime">Time</label>
+            <input id="summaryTime" class="field summary-time" type="time" step="60" required>
+          </div>
+          <p class="note spaced" id="summaryNote"></p>
+        </div>
+
         <div class="panel" id="lockPanel">
           <h3>App lock</h3>
           <label class="toggle">
@@ -616,16 +648,32 @@
     </div>
   </dialog>
 
+  <!-- Search -->
+  <dialog class="search-dlg" id="searchDlg" aria-label="Search">
+    <form class="search-bar" id="searchForm" role="search">
+      <label class="sr-only" for="searchInput">Search Hustl</label>
+      <input id="searchInput" class="field" type="text" inputmode="search" autocomplete="off" maxlength="100" placeholder="Search Hustl…" enterkeyhint="search">
+      <button class="btn ghost" type="button" id="searchClose">Close</button>
+    </form>
+    <div class="search-out" id="searchOut" aria-live="polite"></div>
+  </dialog>
+
   <!-- Edit a task -->
   <dialog class="dlg" id="taskEditDlg" aria-labelledby="taskEditTitle">
     <form id="taskEditForm" novalidate>
       <h3 id="taskEditTitle">Edit task</h3>
       <label class="sr-only" for="taskEditText">Task</label>
       <textarea id="taskEditText" class="field edit-text" rows="3" maxlength="500" enterkeyhint="done"></textarea>
-      <div class="segmented wide" role="radiogroup" aria-label="How often">
-        <button class="dial-btn" type="button" role="radio" data-edit-kind="once" aria-checked="true">Just today</button>
-        <button class="dial-btn" type="button" role="radio" data-edit-kind="daily" aria-checked="false">↻ Daily task</button>
+      <div class="segmented wide" role="radiogroup" aria-label="When">
+        <button class="dial-btn" type="button" role="radio" data-edit-kind="once" aria-checked="true">One day</button>
+        <button class="dial-btn" type="button" role="radio" data-edit-kind="daily" aria-checked="false">↻ Daily</button>
+        <button class="dial-btn" type="button" role="radio" data-edit-kind="weekly" aria-checked="false">↻ Weekly</button>
       </div>
+      <div id="taskEditDateRow">
+        <label class="field-label" for="taskEditDate">Date</label>
+        <input id="taskEditDate" class="field" type="date">
+      </div>
+      <div class="day-row" id="taskEditDays" role="group" aria-label="Days" hidden></div>
       <p class="dlg-msg" id="taskEditMsg" role="alert"></p>
       <div class="row end">
         <button class="btn ghost" type="button" id="taskEditCancel">Cancel</button>
@@ -783,14 +831,16 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.13.0"></script>
+  <script src="config.js?v=2.14.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.13.0" defer></script>
-  <script src="sync.js?v=2.13.0" defer></script>
-  <script src="chat.js?v=2.13.0" defer></script>
-  <script src="ai.js?v=2.13.0" defer></script>
-  <script src="money.js?v=2.13.0" defer></script>
-  <script src="account.js?v=2.13.0" defer></script>
-  <script src="lock.js?v=2.13.0" defer></script>
+  <script src="app.js?v=2.14.0" defer></script>
+  <script src="sync.js?v=2.14.0" defer></script>
+  <script src="chat.js?v=2.14.0" defer></script>
+  <script src="ai.js?v=2.14.0" defer></script>
+  <script src="money.js?v=2.14.0" defer></script>
+  <script src="account.js?v=2.14.0" defer></script>
+  <script src="summary.js?v=2.14.0" defer></script>
+  <script src="search.js?v=2.14.0" defer></script>
+  <script src="lock.js?v=2.14.0" defer></script>
 </body>
 </html>

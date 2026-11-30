@@ -13,6 +13,8 @@ const vapid = { publicKey: env('VAPID_PUBLIC_KEY'), privateKey: env('VAPID_PRIVA
 const must = <T>({ data, error }: { data: T; error: unknown }) => { if (error) throw error; return data; };
 
 const db = {
+  // morning summaries whose time has come (marks them as sent)
+  async claimSummaries() { return must(await sb.rpc('claim_morning_summaries')) ?? []; },
   // reminders due now (from the last day), not dismissed
   async dueAlarms(nowISO: string) {
     const since = new Date(Date.parse(nowISO) - 24 * 3600 * 1000).toISOString();

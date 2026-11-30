@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.13.0';
+  const APP_VERSION = '2.14.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -113,6 +113,34 @@
   const emit = (type, detail) => listeners.forEach(fn => { try { fn(type, detail); } catch (e) { console.error(e); } });
 
   const visibleTasks = () => state.tasks.filter(t => !t.deleted);
+
+  /* ---------------- Which day a task belongs to ---------------- */
+  // A repeating task (daily) has either every day, or chosen weekdays as a bit mask (1 = Sunday … 64 = Saturday).
+  // Any other task belongs to one day: today, or a later one (planned ahead).
+  const cleanMask = m => { m = Number(m) | 0; return m > 0 && m < 127 ? m : null; };   // none or all seven = every day
+  const maskHas = (m, d) => !!(m & (1 << d.getDay()));
+  const isToday = (t, d = new Date()) => (t.daily ? !t.weekdays || maskHas(t.weekdays, d) : !t.day || t.day === dayKey(d));
+  const isLater = t => !t.deleted && !isToday(t) && (t.daily || t.day > dayKey());
+  const isLeftover = t => !t.deleted && !t.daily && !t.done_at && !!t.day && t.day < dayKey();   // not finished on its day
+  const todayTasks = () => visibleTasks().filter(t => isToday(t));
+  const leftovers = () => state.tasks.filter(isLeftover).sort((a, b) => a.day.localeCompare(b.day));
+  /** The next day a task is due after today, as YYYY-MM-DD. */
+  function nextDay(t) {
+    if (!t.daily) return t.day;
+    for (let i = 1; i <= 7; i++) { const d = addDays(new Date(), i); if (isToday(t, d)) return dayKey(d); }
+    return dayKey(addDays(new Date(), 1));
+  }
+  const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];   // Monday first
+  const dayName = (n, style = 'short') => new Intl.DateTimeFormat(undefined, { weekday: style }).format(new Date(2026, 1, 1 + n));   // 1 Feb 2026 is a Sunday
+  const maskText = m => DAY_ORDER.filter(n => m & (1 << n)).map(n => dayName(n)).join(', ');
+  function dayText(key) {
+    if (key === dayKey()) return 'Today';
+    if (key === dayKey(addDays(new Date(), 1))) return 'Tomorrow';
+    const d = parseDay(key), opts = { weekday: 'short', day: 'numeric', month: 'short' };
+    if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+    return new Intl.DateTimeFormat(undefined, opts).format(d);
+  }
+  const cleanDay = v => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !isNaN(parseDay(v)) && dayKey(parseDay(v)) === v ? v : null);
   const sortTasks = () => state.tasks.sort((a, b) => (b.created_at > a.created_at ? 1 : b.created_at < a.created_at ? -1 : 0));
 
   /* ---------------- Streak math ---------------- */
@@ -147,35 +175,56 @@
 
   // A daily task comes back unticked every day: it only counts as done on the day it was ticked.
   const isDone = t => !!t.done_at && (!t.daily || dayKey(new Date(t.done_at)) === dayKey());
-  const openPriorities = () => visibleTasks().filter(t => t.priority && !isDone(t)).length;
+  const openPriorities = () => todayTasks().filter(t => t.priority && !isDone(t)).length;
 
-  async function addTask(text, { priority = false, daily = false } = {}) {
+  async function addTask(text, { priority = false, daily = false, day = null, weekdays = null } = {}) {
     text = String(text || '').trim().slice(0, 500);
     if (!text) return null;
+    const mask = cleanMask(weekdays);
+    if (mask) daily = true;
+    day = cleanDay(day);
+    if (!day || day < dayKey()) day = dayKey();
     const ts = nowISO();
     const t = { id: uuid(), text, created_at: ts, done_at: null, updated_at: ts, deleted: false, priority: !!priority,
-      daily: !!daily, day: daily ? null : dayKey() };
+      daily: !!daily, day: daily ? null : day, weekdays: daily ? mask : null };
     state.tasks.unshift(t);
     await store.putTasks([t]);
     emit('tasks', [t]);
     return t;
   }
 
-  // Fix a task's words, or change it between "just today" and daily.
-  async function editTask(id, { text, daily }) {
+  // Fix a task's words, or change when it is: one day, every day, or chosen weekdays.
+  async function editTask(id, { text, daily, day, weekdays }) {
     const t = state.tasks.find(x => x.id === id && !x.deleted);
     if (!t) return { error: 'That task is gone.' };
     text = String(text || '').trim().slice(0, 500);
     if (!text) return { error: 'Write something, or close this and tap ✕ to remove the task.' };
-    if (daily !== undefined && !!daily !== !!t.daily) {
-      if (!isDone(t)) t.done_at = null;        // a daily task ticked on an earlier day isn't done today
-      t.daily = !!daily;
-      t.day = t.daily ? null : dayKey();
+    if (daily !== undefined) {
+      if (daily) {
+        if (!isDone(t)) t.done_at = null;        // a daily task ticked on an earlier day isn't done today
+        t.daily = true; t.day = null; t.weekdays = cleanMask(weekdays);
+      } else {
+        const d = day === undefined || day === null ? (t.daily ? dayKey() : t.day || dayKey()) : cleanDay(day);
+        if (!d) return { error: 'Pick a date.' };
+        if (d < dayKey() && d !== t.day) return { error: 'Pick today or a later date.' };
+        if (!isDone(t) || d > dayKey()) t.done_at = null;
+        t.daily = false; t.day = d; t.weekdays = null;
+      }
     }
     t.text = text; t.updated_at = nowISO();
     await store.putTasks([t]);
     emit('tasks', [t]);
     return { task: t };
+  }
+
+  // Unfinished tasks from earlier days: move the chosen ones to today, clear the others.
+  async function carryOver(moveIds) {
+    const move = new Set(moveIds), ts = nowISO(), today = dayKey();
+    const list = leftovers();
+    list.forEach(t => { if (move.has(t.id)) t.day = today; else t.deleted = true; t.updated_at = ts; });
+    await store.putTasks(list);
+    if (list.length) emit('tasks', list);
+    return list.filter(t => !t.deleted).length;
   }
 
   async function toggleTask(id) {
@@ -185,6 +234,7 @@
     const ts = nowISO();
     if (!isDone(t)) {
       t.done_at = ts;
+      if (!t.daily && t.day > dayKey()) t.day = dayKey();   // planned for later, done today
       const k = dayKey();
       state.log[k] = (state.log[k] || 0) + 1;
     } else {
@@ -638,14 +688,16 @@
       const clean = {
         id: r.id, text: r.text.slice(0, 500), created_at: r.created_at || nowISO(),
         done_at: r.done_at || null, updated_at: r.updated_at || r.created_at || nowISO(), deleted: !!r.deleted,
-        daily: !!r.daily, day: r.day ? String(r.day).slice(0, 10) : null,
+        daily: !!r.daily, day: r.day ? String(r.day).slice(0, 10) : null, weekdays: cleanMask(r.weekdays),
       };
       const local = byId.get(clean.id);
       // a server without these newer columns sends none: keep what this device has
       clean.priority = r.priority === undefined ? !!(local && local.priority) : !!r.priority;
       if (r.daily === undefined && local) clean.daily = !!local.daily;
+      if (r.weekdays === undefined) clean.weekdays = local ? local.weekdays || null : null;
       if (r.day === undefined) clean.day = local ? local.day || null : (clean.daily ? null : dayKey(new Date(clean.created_at)));
       if (!local) { state.tasks.push(clean); byId.set(clean.id, clean); changed.push(clean); }
+      else if (clean.updated_at === local.updated_at && local.weekdays === undefined) { local.weekdays = clean.weekdays; changed.push(local); }   // from before weekly repeats
       else if (clean.updated_at > local.updated_at) { Object.assign(local, clean); changed.push(local); }
     }
     let logChanged = false;
@@ -729,10 +781,11 @@
   const SVG_TICK = 'M7.5 12.5l3.2 3.2 6.3-7.4';
   const SVG_BOLT = 'M13.5 2L5 13.5h6L9.5 22 19 9.5h-6.2z';
 
+  let foundId = null;   // the task search has just pointed out
   function taskEl(t) {
     const li = document.createElement('li');
     const done = isDone(t);
-    li.className = 'task' + (done ? ' done' : '') + (t.daily ? ' daily' : '');
+    li.className = 'task' + (done ? ' done' : '') + (t.daily ? ' daily' : '') + (t.id === foundId ? ' found' : '');
     li.dataset.id = t.id;
     li.innerHTML = `
       <button class="task-check" type="button" aria-pressed="${done ? 'true' : 'false'}">
@@ -745,11 +798,15 @@
     const words = $('.task-text', li);
     words.tabIndex = 0; words.setAttribute('role', 'button'); words.title = 'Tap to edit';
     words.setAttribute('aria-label', 'Edit: ' + t.text);
-    if (t.daily) {
+    const later = isLater(t);
+    if (t.daily || later) {
       const tag = document.createElement('span');
-      tag.className = 'daily-tag'; tag.textContent = '↻ Daily'; tag.title = 'Comes back every day';
+      tag.className = 'daily-tag' + (t.daily ? '' : ' date');
+      tag.textContent = !t.daily ? `📅 ${dayText(t.day)}` : t.weekdays ? `↻ ${maskText(t.weekdays)}` : '↻ Daily';
+      tag.title = !t.daily ? 'Planned ahead' : t.weekdays ? 'Comes back on these days' : 'Comes back every day';
       $('.task-text', li).appendChild(tag);
     }
+    if (later && t.daily) $('.task-check', li).disabled = true;   // a weekly task is ticked on its own days
     $('.task-check', li).setAttribute('aria-label', (done ? 'Mark not done: ' : 'Mark done: ') + t.text);
     const prio = $('.task-prio', li);
     prio.setAttribute('aria-label', (t.priority ? 'Move back to tasks: ' : 'Make top priority: ') + t.text);
@@ -774,20 +831,43 @@
 
   function renderList(flipId) {
     // Tasks to Complete: everything that isn't a top priority (filtered); Top Priorities: open ones first, then done.
-    const list = visibleTasks().filter(t => !t.priority).filter(matchesFilter);
-    const prio = visibleTasks().filter(t => t.priority).sort((a, b) => isDone(a) - isDone(b));
+    const later = visibleTasks().filter(isLater);
+    const list = state.filter === 'later' ? later.map(t => [nextDay(t), t]).sort((a, b) => a[0].localeCompare(b[0])).map(x => x[1])
+      : todayTasks().filter(t => !t.priority).filter(matchesFilter);
+    const prio = todayTasks().filter(t => t.priority).sort((a, b) => isDone(a) - isDone(b));
+    els.laterTab.textContent = later.length ? `Later (${later.length})` : 'Later';
+    renderCarry();
     els.list.replaceChildren(...list.map(withFlip(flipId)), ...blankRows(4 - list.length));
     const open = openPriorities();
     els.prioList.replaceChildren(...prio.map(withFlip(flipId)), ...blankRows(PRIORITY_MAX - 1 - prio.length));
     els.prioForm.hidden = open >= PRIORITY_MAX;
     els.prioHint.textContent = open >= PRIORITY_MAX ? 'All six lines are taken. Finish one, or tap ⚡ to move it back.'
       : 'Tap ⚡ on any task to make it a top priority (up to 6).';
-    const total = visibleTasks().filter(t => !t.priority).length;
+    const total = todayTasks().filter(t => !t.priority).length;
     els.empty.hidden = list.length > 0;
-    els.empty.textContent = total === 0 ? 'Quiet page… write your first task above ✒️'
+    els.empty.textContent = state.filter === 'later' ? 'Nothing planned ahead. Add a task for tomorrow or any date 📅' : total === 0 ? 'Quiet page… write your first task above ✒️'
       : state.filter === 'done' ? 'Nothing ticked off yet. You’ve got this ✒️'
       : state.filter === 'active' ? 'Every task done. Encore? 🎸' : 'Quiet page… write your first task above ✒️';
     renderFooter();
+  }
+
+  // Not finished yesterday (or earlier this week): ask what to do, instead of clearing them.
+  function renderCarry() {
+    const list = leftovers(), was = new Map([...els.carryList.querySelectorAll('input')].map(i => [i.value, i.checked]));
+    els.carry.hidden = !list.length;
+    els.carryTitle.textContent = `${list.length} unfinished ${list.length === 1 ? 'task' : 'tasks'} from ${list.every(t => t.day === dayKey(addDays(new Date(), -1))) ? 'yesterday' : 'earlier'}`;
+    els.carryList.replaceChildren(...list.map(t => {
+      const li = document.createElement('li'), label = document.createElement('label'), box = document.createElement('input'), span = document.createElement('span');
+      box.type = 'checkbox'; box.value = t.id; box.checked = was.has(t.id) ? was.get(t.id) : true;
+      span.textContent = t.text;
+      label.append(box, span); li.appendChild(label);
+      return li;
+    }));
+    carryButton();
+  }
+  function carryButton() {
+    const boxes = [...els.carryList.querySelectorAll('input')], n = boxes.filter(b => b.checked).length;
+    els.carryGo.textContent = !n ? 'Clear them' : n === boxes.length ? (n === 1 ? 'Move to today' : 'Move all to today') : `Move ${n}, clear ${boxes.length - n}`;
   }
 
   // Leave a text box alone while someone is typing in it.
@@ -798,7 +878,7 @@
   }
 
   function renderFooter() {
-    const left = visibleTasks().filter(t => !isDone(t)).length;
+    const left = todayTasks().filter(t => !isDone(t)).length;
     els.left.textContent = `${left} task${left === 1 ? '' : 's'} left`;
     els.clear.disabled = !visibleTasks().some(t => !t.daily && t.done_at);
   }
@@ -822,7 +902,7 @@
   function renderStats() {
     const today = state.log[dayKey()] || 0;
     const daysActive = Object.values(state.log).filter(n => n > 0).length;
-    const vis = visibleTasks();
+    const vis = todayTasks();
     const pct = vis.length ? Math.round(vis.filter(isDone).length / vis.length * 100) : 0;
     els.statToday.textContent = today;
     els.statDays.textContent = daysActive;
@@ -1098,11 +1178,12 @@
     midnightTimer = setTimeout(() => { rollOver(); render(); scheduleMidnight(); }, next - now + 1000);
   }
 
-  // A new day: "just today" tasks from earlier days vanish (daily ones come back unticked by themselves).
+  // A new day: finished one-day tasks from earlier days vanish (repeating ones come back unticked by themselves).
+  // Unfinished ones wait in the "unfinished" card for up to a week.
   // Removed with a sync-able delete, so every device agrees. The streak log is untouched.
   async function rollOver() {
-    const today = dayKey(), ts = nowISO();
-    const gone = state.tasks.filter(t => !t.deleted && !t.daily && t.day && t.day < today);
+    const today = dayKey(), weekAgo = dayKey(addDays(new Date(), -7)), ts = nowISO();
+    const gone = state.tasks.filter(t => !t.deleted && !t.daily && t.day && t.day < today && (t.done_at || t.day < weekAgo));
     gone.forEach(t => { t.deleted = true; t.updated_at = ts; });
     if (gone.length) { await store.putTasks(gone); emit('tasks', gone); }
     return gone.length;
@@ -1117,32 +1198,81 @@
   }
 
   /* ---------------- Events ---------------- */
+  let openTaskEdit = () => {}, openAlarmEdit = () => {};   // set in bind()
+
+  // Seven day buttons (Monday first). .mask reads or sets the chosen days.
+  function weekdayPicker(box) {
+    let mask = 0;
+    const btns = DAY_ORDER.map(n => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'day-btn'; b.textContent = dayName(n, 'narrow'); b.dataset.day = n;
+      b.setAttribute('aria-label', dayName(n, 'long')); b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', () => set(mask ^ (1 << n)));
+      return b;
+    });
+    const set = m => { mask = m; btns.forEach(b => b.setAttribute('aria-pressed', String(!!(m & (1 << b.dataset.day))))); };
+    box.replaceChildren(...btns);
+    return { get mask() { return mask; }, set mask(m) { set(m); } };
+  }
+
   function bind() {
     const onAdd = (form, input, opts) => form.addEventListener('submit', async e => {
       e.preventDefault();
       const text = input.value;
       input.value = '';
       if (opts.priority && openPriorities() >= PRIORITY_MAX) { toast('Top Priorities holds six. Finish one first ✒️'); return; }
-      const t = await addTask(text, { priority: !!opts.priority, daily: !!opts.daily });
+      const t = await addTask(text, { priority: !!opts.priority, daily: !!opts.daily, day: opts.day, weekdays: opts.weekdays });
       if (!t) { input.focus(); return; }
-      if (state.filter === 'done') setFilter('active', false);
+      if (opts.added) opts.added(t);
+      if (state.filter === 'done' || (state.filter === 'later' && !isLater(t))) setFilter('active', false);
       render(t.id);
       // ready for the next one, unless you've already moved on to another box
       if (document.activeElement === document.body || form.contains(document.activeElement)) input.focus();
     });
-    // Adding a task asks: just for today, or every day?
+    // Adding a task asks when: today, tomorrow, a date, every day, or chosen weekdays.
     let kind = 'once';
-    const setKind = k => { kind = k; els.kinds.forEach(b => b.setAttribute('aria-checked', String(b.dataset.kind === k))); };
+    const addDaysPick = weekdayPicker(els.kindDays);
+    const setKind = k => {
+      kind = k;
+      els.kinds.forEach(b => b.setAttribute('aria-checked', String(b.dataset.kind === k)));
+      els.kindDate.hidden = k !== 'date'; els.kindDays.hidden = k !== 'weekly'; els.kindAdd.hidden = k !== 'date' && k !== 'weekly';
+      if (k === 'date') { els.kindDate.min = dayKey(); if (!els.kindDate.value || els.kindDate.value < dayKey()) els.kindDate.value = dayKey(addDays(new Date(), 1)); }
+      if (k === 'weekly' && !addDaysPick.mask) addDaysPick.mask = 1 << new Date().getDay();
+    };
     els.kinds.forEach(b => b.addEventListener('click', () => {
       setKind(b.dataset.kind);
+      if (kind === 'date' || kind === 'weekly') { els.form.classList.add('picking'); return; }   // choose the date or days first
       if (els.input.value.trim()) els.form.requestSubmit(); else els.input.focus();
     }));
-    els.form.addEventListener('submit', () => {
-      const daily = kind === 'daily';
-      setTimeout(() => setKind('once'), 0);   // back to "Just today" for the next one (after the task is saved)
-      if (daily && els.input.value.trim()) toast('↻ Daily task added: it’ll be here every day until you remove it.');
+    const addOpts = {
+      get daily() { return kind === 'daily' || kind === 'weekly'; },
+      get weekdays() { return kind === 'weekly' ? addDaysPick.mask : null; },
+      get day() { return kind === 'tomorrow' ? dayKey(addDays(new Date(), 1)) : kind === 'date' ? els.kindDate.value : null; },
+      added: t => {
+        if (!t.daily) { if (t.day > dayKey()) toast(`📅 Planned for ${dayText(t.day)}. It’s under Later until then.`); }
+        else if (t.weekdays) toast(`↻ Added for every ${maskText(t.weekdays)}.`);
+        else toast('↻ Daily task added: it’ll be here every day until you remove it.');
+      },
+    };
+    const problem = () => (kind === 'weekly' && !addDaysPick.mask ? 'Pick at least one day.'
+      : kind === 'date' && !(cleanDay(els.kindDate.value) >= dayKey()) ? 'Pick today or a later date.' : '');
+    els.form.addEventListener('submit', e => {
+      const bad = els.input.value.trim() && problem();
+      if (bad) { e.preventDefault(); e.stopImmediatePropagation(); toast(bad); return; }
+      setTimeout(() => { setKind('once'); els.form.classList.remove('picking'); addDaysPick.mask = 0; els.kindDate.value = ''; }, 0);   // back to "Just today" for the next one (after the task is saved)
     });
-    onAdd(els.form, els.input, { get daily() { return kind === 'daily'; } });
+    onAdd(els.form, els.input, addOpts);
+    els.carryList.addEventListener('change', carryButton);
+    els.carryGo.addEventListener('click', async () => {
+      const ids = [...els.carryList.querySelectorAll('input')].filter(b => b.checked).map(b => b.value);
+      const before = leftovers().map(t => ({ ...t }));
+      const n = await carryOver(ids);
+      render();
+      toast(n ? `${n} ${n === 1 ? 'task' : 'tasks'} moved to today` : 'Cleared', { actionLabel: 'Undo', duration: 6000, action: async () => {
+        const ts = nowISO(), back = before.map(o => { const t = state.tasks.find(x => x.id === o.id); if (t) Object.assign(t, o, { updated_at: ts }); return t; }).filter(Boolean);
+        await store.putTasks(back); emit('tasks', back); render();
+      } });
+    });
     // keep the choice on screen while there's text (a tap on it can take focus away on iPhone)
     els.input.addEventListener('input', () => els.form.classList.toggle('has-text', !!els.input.value.trim()));
     els.form.addEventListener('submit', () => setTimeout(() => els.form.classList.toggle('has-text', !!els.input.value.trim()), 0));
@@ -1177,7 +1307,7 @@
       } else if (e.target.closest('.task-del')) {
         const t = state.tasks.find(x => x.id === id);
         await deleteTask(id);
-        if (t && t.daily) toast(`Daily task removed: it won’t come back tomorrow.`, { actionLabel: 'Undo', duration: 6000, action: async () => {
+        if (t && t.daily) toast(t.weekdays ? 'Repeating task removed: it won’t come back.' : 'Daily task removed: it won’t come back tomorrow.', { actionLabel: 'Undo', duration: 6000, action: async () => {
           t.deleted = false; t.updated_at = nowISO(); await store.putTasks([t]); emit('tasks', [t]); render(t.id);
         } });
         if (reducedMotion()) { render(); return; }
@@ -1194,21 +1324,31 @@
     els.alarmList.addEventListener('keydown', keyOpens('.alarm-main'));
 
     // Editing a task
-    const te = { dlg: $('#taskEditDlg'), form: $('#taskEditForm'), text: $('#taskEditText'), msg: $('#taskEditMsg'), kinds: $$('#taskEditForm [data-edit-kind]') };
-    let teId = null, teDaily = false;
-    const teKind = d => { teDaily = d; te.kinds.forEach(b => b.setAttribute('aria-checked', String((b.dataset.editKind === 'daily') === d))); };
-    const openTaskEdit = id => {
+    const te = { dlg: $('#taskEditDlg'), form: $('#taskEditForm'), text: $('#taskEditText'), msg: $('#taskEditMsg'), date: $('#taskEditDate'), dateRow: $('#taskEditDateRow'), days: $('#taskEditDays'), kinds: $$('#taskEditForm [data-edit-kind]') };
+    const teDays = weekdayPicker(te.days);
+    let teId = null, teNow = 'once';
+    const teKind = k => {
+      teNow = k;
+      te.kinds.forEach(b => b.setAttribute('aria-checked', String(b.dataset.editKind === k)));
+      te.dateRow.hidden = k !== 'once'; te.days.hidden = k !== 'weekly';
+      if (k === 'weekly' && !teDays.mask) teDays.mask = 1 << new Date().getDay();
+    };
+    openTaskEdit = id => {
       const t = state.tasks.find(x => x.id === id && !x.deleted);
       if (!t) return;
-      teId = id; te.text.value = t.text; te.msg.textContent = ''; teKind(!!t.daily);
+      teId = id; te.text.value = t.text; te.msg.textContent = '';
+      te.date.value = t.daily ? dayKey() : t.day || dayKey(); te.date.min = te.date.value < dayKey() ? te.date.value : dayKey();
+      teDays.mask = t.weekdays || 0;
+      teKind(!t.daily ? 'once' : t.weekdays ? 'weekly' : 'daily');
       te.dlg.showModal();
     };
-    te.kinds.forEach(b => b.addEventListener('click', () => teKind(b.dataset.editKind === 'daily')));
+    te.kinds.forEach(b => b.addEventListener('click', () => teKind(b.dataset.editKind)));
     te.text.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); te.form.requestSubmit(); } });
     $('#taskEditCancel').addEventListener('click', () => te.dlg.close());
     te.form.addEventListener('submit', async e => {
       e.preventDefault();
-      const r = await editTask(teId, { text: te.text.value.replace(/\s*\n\s*/g, ' '), daily: teDaily });
+      if (teNow === 'weekly' && !teDays.mask) { te.msg.textContent = 'Pick at least one day.'; return; }
+      const r = await editTask(teId, { text: te.text.value.replace(/\s*\n\s*/g, ' '), daily: teNow !== 'once', weekdays: teNow === 'weekly' ? teDays.mask : null, day: te.date.value });
       if (r.error) { te.msg.textContent = r.error; te.text.focus(); return; }
       te.dlg.close(); render(); toast('Saved ✓');
     });
@@ -1216,7 +1356,7 @@
     // Editing a reminder
     const ae = { dlg: $('#alarmEditDlg'), form: $('#alarmEditForm'), text: $('#alarmEditText'), at: $('#alarmEditAt'), msg: $('#alarmEditMsg') };
     let aeId = null;
-    const openAlarmEdit = id => {
+    openAlarmEdit = id => {
       const a = state.alarms.find(x => x.id === id && !x.deleted);
       if (!a) return;
       aeId = id; ae.text.value = a.text; ae.at.value = localInputValue(new Date(a.due_at)); ae.msg.textContent = '';
@@ -1273,6 +1413,7 @@
     navigator.serviceWorker?.addEventListener('message', async e => {
       const m = e.data || {};
       if (m.type === 'push') {   // a push arrived while Hustl is open and in front: ring here / fetch the new reminder
+        if (m.data && m.data.kind === 'summary') toast(`${m.data.title}: ${String(m.data.body || '').split('\n')[0]}`, { duration: 8000 });
         scheduleAlarms();
         if (window.HustlSync) window.HustlSync.syncNow();
         return;
@@ -1313,9 +1454,46 @@
     if (rerender) renderList();
   }
 
+  /* ---------------- Going to a search result ---------------- */
+  function flash(el) {
+    if (!el) return false;
+    el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    el.classList.remove('found'); void el.offsetWidth; el.classList.add('found');
+    setTimeout(() => el.classList.remove('found'), 2200);
+    return true;
+  }
+  // Closing a pop-up and leaving a screen both go "back" in the browser history, which happens a moment later:
+  // wait for that to finish, so the screen we open isn't undone or scrolled away.
+  const settle = async ok => { for (let i = 0; i < 40 && !ok(); i++) await new Promise(r => setTimeout(r, 20)); };
+  async function openScreen(name) {
+    const screen = $('#screen-' + name);
+    await settle(() => !(history.state && history.state.dlg) && !document.querySelector('dialog[open]'));
+    if (screen.hidden) {
+      showScreen(name, { nav: true });
+      await settle(() => !screen.hidden);
+    }
+    await new Promise(r => setTimeout(r, 80));
+  }
+  let foundTimer = null;
+  async function showTask(id) {
+    const t = state.tasks.find(x => x.id === id && !x.deleted);
+    if (!t) return;
+    await openScreen('tasks');
+    setFilter(isLater(t) ? 'later' : isDone(t) ? 'all' : 'active');
+    foundId = id; clearTimeout(foundTimer); foundTimer = setTimeout(() => { foundId = null; }, 2200);   // keeps its highlight if the list redraws
+    const row = $$('#taskList .task, #prioList .task').find(li => li.dataset.id === id) || (isLeftover(t) ? els.carry : null);
+    if (!flash(row)) openTaskEdit(id);
+  }
+  async function showAlarm(id) {
+    await openScreen('tasks');
+    if (!flash($$('#alarmList .alarm').find(li => li.dataset.id === id))) openAlarmEdit(id);
+  }
+
   /* ---------------- Boot ---------------- */
   async function boot() {
     Object.assign(els, {
+      laterTab: $('.ftab[data-filter="later"]'), kindDate: $('#kindDate'), kindDays: $('#kindDays'), kindAdd: $('#kindAdd'),
+      carry: $('#carryCard'), carryTitle: $('#carryTitle'), carryList: $('#carryList'), carryGo: $('#carryGo'),
       form: $('#addForm'), input: $('#taskInput'), list: $('#taskList'), empty: $('#emptyState'),
       prioForm: $('#prioForm'), prioInput: $('#prioInput'), prioList: $('#prioList'), prioHint: $('#prioHint'),
       notesText: $('#notesText'), remindText: $('#remindText'), notesSaved: $('#notesSaved'), remindSaved: $('#remindSaved'),
@@ -1367,7 +1545,7 @@
 
   /* Public API for sync.js / chat.js (and debugging). */
   window.Hustl = {
-    version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, deleteAlarm, editTask, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
+    version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, deleteAlarm, editTask, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
     EXPENSE_CATS, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount,
     on: fn => { listeners.add(fn); return () => listeners.delete(fn); },

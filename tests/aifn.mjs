@@ -24,6 +24,10 @@ ok(r.generationConfig.thinkingConfig.thinkingLevel === 'LOW', 'low thinking leve
 const long = buildRequest(Array.from({ length: 40 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', text: 'x'.repeat(3000) })), context);
 ok(long.contents.length <= 20 && long.contents.every(c => c.parts[0].text.length <= 2000), 'history is capped (20 turns, 2000 characters each)');
 
+const add = r.tools[0].functionDeclarations[0].parametersJsonSchema.properties;
+ok(add.day && add.weekdays.items.enum.length === 7, 'tasks can be added for another day or chosen weekdays');
+ok(buildRequest([{ role: 'user', text: 'hi' }], { ...context, tasks: [{ id: 't9', text: 'Gym', daily: true, when: 'every Mon, Wed' }] }).systemInstruction.parts[0].text.includes('"when":"every Mon, Wed"'), 'and it knows which day each task is for');
+
 console.log('\n▶ reading the answer');
 const resp = { candidates: [{ content: { role: 'model', parts: [
   { text: 'thinking…', thought: true },

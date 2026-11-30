@@ -15,7 +15,7 @@ const ok = (cond, msg) => { console.log(`${cond ? '  ✓' : '  ✗'} ${msg}`); i
 
 // --- Minimal Supabase environment
 await db.exec(`
-  create role anon nologin; create role authenticated nologin; create role service_role nologin;
+  create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
   create schema auth;
   create schema extensions;
   create extension pgcrypto schema extensions;
@@ -43,7 +43,7 @@ await db.exec(`
   grant usage on schema storage to anon, authenticated;
   grant select, insert, update, delete on storage.objects to anon, authenticated;
   create publication supabase_realtime;
-  grant usage on schema public to anon, authenticated;
+  grant usage on schema public to anon, authenticated, service_role;
   -- Supabase's default privileges (RLS is what actually restricts access)
   alter default privileges in schema public grant all on tables to anon, authenticated;
   alter default privileges in schema public grant execute on functions to anon, authenticated;
@@ -317,6 +317,58 @@ left += (await db.query(`select (select count(*) from public.profiles where id =
 ok(left === 0, 'with everything that was theirs, in every table');
 ok((await db.query(`select count(*)::int n from auth.users`)).rows[0].n === others - 1, "and nobody else's account is touched");
 await db.exec(`delete from storage.objects where name = '${U1}/${Z}/b.jpg'`);
+
+console.log('\n▶ weekly repeats');
+ok(!(await as(U1, `update public.tasks set daily = true, weekdays = 42, updated_at = now() + interval '10 seconds' where id = '${PT}'`)).error
+  && (await as(U1, `select weekdays from public.tasks where id = '${PT}'`)).rows[0].weekdays === 42, 'a task can repeat on chosen weekdays');
+ok(!!(await as(U1, `update public.tasks set weekdays = 128, updated_at = now() + interval '11 seconds' where id = '${PT}'`)).error && !!(await as(U1, `update public.tasks set weekdays = 0, updated_at = now() + interval '11 seconds' where id = '${PT}'`)).error, 'only real weekdays are accepted');
+
+console.log('\n▶ morning summary');
+await db.exec(`insert into auth.users (id, email) values ('dddddddd-0000-4000-8000-00000000000d', 'sum@x.test'), ('eeeeeeee-0000-4000-8000-00000000000e', 'sum2@x.test')`);
+const D = 'dddddddd-0000-4000-8000-00000000000d', E2 = 'eeeeeeee-0000-4000-8000-00000000000e';
+const prefs = async () => (await db.query(`select enabled, send_at::text, tz, last_sent::text from public.summary_prefs where user_id = '${D}'`)).rows[0];
+const local = async (tz, plusMin) => (await db.query(`select to_char((now() at time zone '${tz}') + interval '${plusMin} minutes', 'HH24:MI') t, (now() at time zone '${tz}')::date::text d, ((now() at time zone '${tz}') + interval '${plusMin} minutes')::date = (now() at time zone '${tz}')::date as same`)).rows[0];
+// a zone where it is between 06:00 and 18:00 now, so "an hour ago" and "in an hour" are the same day
+const tz = (await db.query(`select name from pg_timezone_names where name like 'Etc/GMT%' and extract(hour from now() at time zone name) between 6 and 17 order by abs(extract(hour from now() at time zone name) - 12) limit 1`)).rows[0].name;
+const save = (u, on, at, z) => as(u, `select public.summary_save($1, $2, $3)`, [on, at, z]);
+ok(!!(await save(null, true, '08:00', 'UTC')).error, 'visitors can’t set one');
+for (const [at, z] of [['25:00', 'UTC'], ['8am', 'UTC'], [null, 'UTC'], ['08:00', 'Mars/Base'], ['08:00', null]]) ok(!!(await save(D, true, at, z)).error, `refuses ${at} / ${z}`);
+const soon = await local(tz, 30), past = await local(tz, -30);
+ok(!(await save(D, true, past.t, tz)).error && (await prefs()).last_sent === past.d, 'if today’s time has passed, the first one is tomorrow');
+const claim = async () => { try { await db.exec('set role service_role'); return (await db.query('select * from public.claim_morning_summaries()')).rows; } finally { await db.exec('reset role'); } };
+ok((await claim()).length === 0, 'so nothing goes out now');
+await save(D, true, soon.t, tz); await db.exec(`update public.summary_prefs set last_sent = null where user_id = '${D}'`);
+ok((await claim()).length === 0, 'not before its time');
+await db.exec(`update public.summary_prefs set send_at = '${past.t}' where user_id = '${D}'`);
+const add = (u, text, cols, vals) => as(u, `insert into public.tasks (id, user_id, text, created_at, updated_at, ${cols}) values (gen_random_uuid(), '${u}', '${text}', now(), now(), ${vals})`);
+const dow = (await db.query(`select extract(dow from '${past.d}'::date)::int d`)).rows[0].d;
+await add(D, 'Today', 'day', `'${past.d}'`);
+await add(D, 'Top', 'day, priority', `'${past.d}', true`);
+await add(D, 'Tomorrow', 'day', `'${past.d}'::date + 1`);
+await add(D, 'Finished', 'day, done_at', `'${past.d}', now()`);
+await add(D, 'Daily open', 'daily', 'true');
+await add(D, 'Daily ticked today', 'daily, done_at', 'true, now()');
+await add(D, 'Daily ticked before', 'daily, done_at', `true, now() - interval '2 days'`);
+await add(D, 'Weekly today', 'daily, weekdays', `true, ${1 << dow}`);
+await add(D, 'Weekly other day', 'daily, weekdays', `true, ${1 << ((dow + 1) % 7)}`);
+await add(D, 'Left over', 'day', `'${past.d}'::date - 1`);
+await add(D, 'Too old', 'day', `'${past.d}'::date - 9`);
+await add(D, 'Removed', 'day, deleted', `'${past.d}', true`);
+await add(E2, 'Someone else', 'day', `'${past.d}'`);
+await as(D, `insert into public.alarms (id, user_id, text, due_at, updated_at) values (gen_random_uuid(), '${D}', 'Ring', now() + interval '20 minutes', now()), (gen_random_uuid(), '${D}', 'Next week', now() + interval '7 days', now())`);
+const got = await claim();
+ok(got.length === 1 && got[0].user_id === D, 'at its time it is due, for that person only');
+ok(got[0].tasks === 5 && got[0].priorities === 1 && got[0].unfinished === 1 && got[0].reminders === 1, `counts today’s open tasks, priorities, unfinished and reminders (${got[0].tasks}, ${got[0].priorities}, ${got[0].unfinished}, ${got[0].reminders})`);
+ok(got[0].first_items[0] === 'Top' && got[0].first_items.length === 3, 'top priorities first');
+ok((await claim()).length === 0, 'and it goes out only once a day');
+await db.exec(`update public.summary_prefs set last_sent = null, send_at = '${(await local(tz, -150)).t}' where user_id = '${D}'`);
+ok((await claim()).length === 0, 'more than 2 hours late → skipped');
+await db.exec(`update public.summary_prefs set enabled = false, send_at = '${past.t}', last_sent = null where user_id = '${D}'`);
+ok((await claim()).length === 0, 'turned off → nothing');
+for (const u of [null, D]) ok(!!(await as(u, 'select * from public.claim_morning_summaries()')).error, `${u ? 'people' : 'visitors'} can’t run the sending step`);
+ok((await as(D, 'select * from public.summary_prefs')).rows.length === 1 && (await as(E2, 'select * from public.summary_prefs')).rows.length === 0, 'you see only your own setting');
+ok(!!(await as(D, `update public.summary_prefs set tz = 'x'`)).error && !!(await as(E2, `insert into public.summary_prefs (user_id) values ('${E2}')`)).error, 'and change it only through the checked function');
+await db.exec(`delete from auth.users where id in ('${D}', '${E2}')`);
 
 console.log('\n▶ push: devices for notifications');
 const EP = 'https://fcm.googleapis.com/fcm/send/device-1';

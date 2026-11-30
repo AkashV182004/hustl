@@ -84,6 +84,16 @@ await page.click('.radio-key[data-screen="ai"]');
 await page.waitForTimeout(300);
 await page.screenshot({ path: path.join(shots, 'phone-android-ai-actions.png') });
 
+console.log('\n▶ other days and weekly repeats');
+const inDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+fake.ai = () => ({ json: { text: 'Planned.', actions: [{ name: 'add_task', args: { text: 'Dentist visit', day: inDays(3) } }, { name: 'add_task', args: { text: 'Swim club', weekdays: ['mon', 'Thursday', 'nonsense'] } }, { name: 'add_task', args: { text: 'Too late', day: '2020-01-01' } }] } });
+await page.fill('#aiText', 'Dentist in 3 days, swim on Mon and Thu'); await page.click('#aiSend');
+await until(page, () => [...document.querySelectorAll('#aiLog .ai-msg.bot p')].some(p => p.textContent === 'Planned.'));
+ok(await page.evaluate(d => { const t = window.Hustl.state.tasks.find(x => x.text === 'Dentist visit'); return t && t.day === d && !t.daily; }, inDays(3)), 'it can plan a task for another day');
+ok(await page.evaluate(() => { const t = window.Hustl.state.tasks.find(x => x.text === 'Swim club'); return t && t.daily && t.weekdays === (2 | 16); }), 'and one that repeats on chosen days');
+ok(!(await page.evaluate(() => window.Hustl.state.tasks.some(x => x.text === 'Too late'))) && (await cards(page)).some(c => c.includes('Too late')), 'a past date is refused, with a warning');
+ok((await cards(page)).some(c => c.startsWith('↻ Weekly task added: Swim club')), 'the card says so');
+
 console.log('\n▶ what the model is told next time');
 fake.ai = body => ({ json: { text: 'You did great today.', actions: [] } });
 await page.fill('#aiText', 'How am I doing?'); await page.click('#aiSend');
