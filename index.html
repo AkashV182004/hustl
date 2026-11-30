@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.18.0">
+  <link rel="stylesheet" href="styles.css?v=2.19.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -152,6 +152,12 @@
                   <button role="tab" class="ftab" data-filter="all" aria-selected="false">All</button>
                   <button role="tab" class="ftab" data-filter="later" aria-selected="false">Later</button>
                 </div>
+                <div class="j-tools">
+                  <button class="tool-btn" type="button" id="calendarBtn">📅 Calendar</button>
+                  <button class="tool-btn" type="button" id="focusBtn">⏱ Focus</button>
+                  <button class="tool-btn" type="button" id="reorderBtn" aria-pressed="false">⇅ Reorder</button>
+                </div>
+                <div class="tag-row" id="tagRow" role="group" aria-label="Show tag" hidden></div>
                 <ul class="task-list j-lines" id="taskList" aria-live="polite"></ul>
                 <form class="j-add" id="addForm" autocomplete="off" novalidate>
                   <span class="j-box" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="box" d="M4.5 4.5h15v15h-15z"/><path class="tick" d="M7.5 12.5l3.2 3.2 6.3-7.4"/></svg></span>
@@ -685,6 +691,7 @@
     </main>
   </div>
 
+  <button class="focus-mini" id="focusMini" type="button" hidden></button>
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
 
@@ -759,6 +766,38 @@
     <div class="search-out" id="searchOut" aria-live="polite"></div>
   </dialog>
 
+  <!-- Calendar -->
+  <dialog class="search-dlg cal-dlg" id="calDlg" aria-label="Calendar">
+    <div class="cal-head">
+      <button class="icon-plain" type="button" id="calPrev" aria-label="Previous month"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
+      <b id="calMonth" aria-live="polite"></b>
+      <button class="icon-plain" type="button" id="calNext" aria-label="Next month"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5L16 12l-6.5 6.5"/></svg></button>
+      <button class="btn ghost small" type="button" id="calToday">Today</button>
+      <button class="btn ghost small" type="button" id="calClose">Close</button>
+    </div>
+    <div class="cal-body">
+      <div class="cal-grid" id="calGrid" role="grid"></div>
+      <p class="cal-key"><i class="dot d-task"></i>Tasks <i class="dot d-rem"></i>Reminders <i class="dot d-money"></i>Money</p>
+      <h4 id="calDay"></h4>
+      <ul class="cal-list" id="calList"></ul>
+      <form class="step-add" id="calAdd" autocomplete="off" novalidate>
+        <label class="sr-only" for="calText">New task</label>
+        <input id="calText" class="field" type="text" maxlength="500" enterkeyhint="done">
+        <button class="btn small" type="submit">Add</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Focus timer -->
+  <dialog class="dlg focus-dlg" id="focusDlg" aria-labelledby="focusTitle">
+    <h3 id="focusTitle">Focus</h3>
+    <p class="focus-task" id="focusTask"></p>
+    <div class="focus-ring" id="focusRing"><span class="focus-time" id="focusTime" role="timer">25:00</span><small id="focusKind"></small></div>
+    <div class="tag-row center" id="focusMins" role="group" aria-label="Minutes"></div>
+    <p class="note" id="focusNote"></p>
+    <div class="row end center" id="focusBtns"></div>
+  </dialog>
+
   <!-- Edit a task -->
   <dialog class="dlg" id="taskEditDlg" aria-labelledby="taskEditTitle">
     <form id="taskEditForm" novalidate>
@@ -775,8 +814,20 @@
         <input id="taskEditDate" class="field" type="date">
       </div>
       <div class="day-row" id="taskEditDays" role="group" aria-label="Days" hidden></div>
+      <span class="field-label">Steps</span>
+      <ul class="step-list" id="taskEditSteps"></ul>
+      <div class="step-add">
+        <label class="sr-only" for="taskEditNewStep">New step</label>
+        <input id="taskEditNewStep" class="field" type="text" maxlength="100" autocomplete="off" placeholder="Add a step…" enterkeyhint="done">
+        <button class="btn ghost small" type="button" id="taskEditAddStep">Add</button>
+      </div>
+      <span class="field-label">Tag</span>
+      <div class="tag-row" id="taskEditTags" role="group" aria-label="Tag"></div>
+      <label class="sr-only" for="taskEditNewTag">New tag</label>
+      <input id="taskEditNewTag" class="field new-tag" type="text" maxlength="20" autocomplete="off" placeholder="Or a new tag…" enterkeyhint="done">
       <p class="dlg-msg" id="taskEditMsg" role="alert"></p>
       <div class="row end">
+        <button class="btn ghost" type="button" id="taskEditFocus">⏱ Focus</button>
         <button class="btn ghost" type="button" id="taskEditCancel">Cancel</button>
         <button class="btn" type="submit" id="taskEditSave">Save</button>
       </div>
@@ -992,17 +1043,19 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.18.0"></script>
+  <script src="config.js?v=2.19.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.18.0" defer></script>
-  <script src="sync.js?v=2.18.0" defer></script>
-  <script src="chat.js?v=2.18.0" defer></script>
-  <script src="ai.js?v=2.18.0" defer></script>
-  <script src="money.js?v=2.18.0" defer></script>
-  <script src="account.js?v=2.18.0" defer></script>
-  <script src="summary.js?v=2.18.0" defer></script>
-  <script src="notify.js?v=2.18.0" defer></script>
-  <script src="search.js?v=2.18.0" defer></script>
-  <script src="lock.js?v=2.18.0" defer></script>
+  <script src="app.js?v=2.19.0" defer></script>
+  <script src="sync.js?v=2.19.0" defer></script>
+  <script src="chat.js?v=2.19.0" defer></script>
+  <script src="ai.js?v=2.19.0" defer></script>
+  <script src="money.js?v=2.19.0" defer></script>
+  <script src="account.js?v=2.19.0" defer></script>
+  <script src="summary.js?v=2.19.0" defer></script>
+  <script src="notify.js?v=2.19.0" defer></script>
+  <script src="calendar.js?v=2.19.0" defer></script>
+  <script src="focus.js?v=2.19.0" defer></script>
+  <script src="search.js?v=2.19.0" defer></script>
+  <script src="lock.js?v=2.19.0" defer></script>
 </body>
 </html>

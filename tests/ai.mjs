@@ -93,6 +93,14 @@ ok(await page.evaluate(d => { const t = window.Hustl.state.tasks.find(x => x.tex
 ok(await page.evaluate(() => { const t = window.Hustl.state.tasks.find(x => x.text === 'Swim club'); return t && t.daily && t.weekdays === (2 | 16); }), 'and one that repeats on chosen days');
 ok(!(await page.evaluate(() => window.Hustl.state.tasks.some(x => x.text === 'Too late'))) && (await cards(page)).some(c => c.includes('Too late')), 'a past date is refused, with a warning');
 ok((await cards(page)).some(c => c.startsWith('↻ Weekly task added: Swim club')), 'the card says so');
+fake.ai = () => ({ json: { text: 'Broken down.', actions: [{ name: 'add_task', args: { text: 'Clean room', tag: 'home', steps: ['Dust', 'Vacuum', '', 'x'.repeat(300)] } }] } });
+await page.fill('#aiText', 'Break down cleaning my room'); await page.click('#aiSend');
+await until(page, () => [...document.querySelectorAll('#aiLog .ai-msg.bot p')].some(p => p.textContent === 'Broken down.'));
+ok(await page.evaluate(() => { const t = window.Hustl.state.tasks.find(x => x.text === 'Clean room'); return t.tag === 'Home' && t.subtasks.length === 3 && t.subtasks[2].t.length === 100; }) && (await cards(page)).some(c => c.includes('3 steps · Home')), 'and one with steps and a tag');
+fake.ai = () => ({ json: { text: 'Seen.', actions: [] } });
+await page.fill('#aiText', 'What are the steps?'); await page.click('#aiSend');
+await until(page, () => [...document.querySelectorAll('#aiLog .ai-msg.bot p')].some(p => p.textContent === 'Seen.'));
+ok(fake.aiCalls.at(-1).body.context.tasks.some(t => t.tag === 'Home' && t.steps[0] === '[ ] Dust'), 'which it then knows about');
 
 console.log('\n▶ what the model is told next time');
 fake.ai = body => ({ json: { text: 'You did great today.', actions: [] } });

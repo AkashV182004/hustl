@@ -1378,3 +1378,69 @@ a.btn { text-decoration: none; }
 .report-msg small { color: var(--muted); }
 #notifyPanel .toggle + .toggle { margin-top: 10px; }
 .toggle[hidden] { display: none; }
+
+/* ---------- Task tools, tags, steps, reordering ---------- */
+.j-tools { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 0 0 10px; }
+.tool-btn { min-height: 38px; padding: 4px 12px; border: 1px solid rgba(92, 60, 28, .35); border-radius: 999px; background: rgba(255, 250, 235, .45); color: var(--pg-ink); font: inherit; font-size: .92rem; font-weight: 600; }
+.tool-btn[hidden] { display: none; }
+@media (max-width: 430px) { .tool-btn { padding: 4px 8px; font-size: .86rem; } .j-tools { gap: 5px; } }
+.tool-btn[aria-pressed="true"] { background: #6b7a3a; border-color: #6b7a3a; color: #fff; }
+.tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.tag-row[hidden] { display: none; }
+.tag-row.center { justify-content: center; }
+.tag-btn { min-height: 36px; padding: 3px 12px; border-radius: 999px; border: 1.5px solid var(--tc, var(--border-strong)); background: transparent; color: inherit; font: inherit; font-size: .9rem; font-weight: 600; max-width: 100%; overflow-wrap: anywhere; }
+.tag-btn[aria-pressed="true"] { background: var(--tc, #5c4838); border-color: var(--tc, #5c4838); color: #fff; }
+.journal .task-text .daily-tag.tag-chip, .tag-chip { background: none; background-color: var(--tc); border-color: var(--tc); color: #fff; }
+.journal .task.done .task-text .daily-tag.tag-chip { opacity: .6; color: #fff; }
+.task-steps { grid-column: 2 / -1; padding: 0 0 6px 4px; }
+.steps-head { min-height: 34px; padding: 2px 10px 2px 2px; border: 0; background: none; color: var(--pg-ink-soft); font: inherit; font-size: .92rem; font-weight: 600; }
+.steps-head.all { color: #5a6a2c; }
+.task-steps ul, .step-list { list-style: none; margin: 0; padding: 0; }
+.task-steps label { display: flex; align-items: center; gap: 10px; min-height: 40px; overflow-wrap: anywhere; }
+.task-steps input { width: 20px; height: 20px; flex: none; accent-color: #6b7a3a; }
+.task-steps input:checked + span { text-decoration: line-through; opacity: .65; }
+.task.reorder .task-prio, .task.reorder .task-del { display: none; }
+.task-grip { grid-column: 3 / -1; grid-row: 1; width: 48px; height: 44px; padding: 0; border: 0; background: none; color: inherit; display: grid; place-items: center; touch-action: none; cursor: grab; }
+.task-grip svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.task.dragging { position: relative; z-index: 4; background: #f7ead0 !important; box-shadow: 0 8px 20px -6px rgba(60, 35, 10, .55) !important; border-radius: 10px; opacity: .96; }
+.step-list li { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.step-add { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.step-add[hidden] { display: none; }
+.step-add .field, .step-list .field { flex: 1; min-width: 0; }
+.new-tag { margin-top: -2px; }
+#taskEditFocus { margin-right: auto; }
+
+/* ---------- Calendar ---------- */
+.cal-head { flex: none; display: flex; align-items: center; gap: 6px; padding: calc(10px + var(--safe-t)) calc(10px + var(--safe-r)) 10px calc(10px + var(--safe-l)); background: var(--surface); border-bottom: 1px solid var(--border); }
+.cal-head b { flex: 1; text-align: center; font-family: var(--font-head); font-size: 1.15rem; }
+.cal-body { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 10px calc(12px + var(--safe-r)) calc(24px + var(--safe-b)) calc(12px + var(--safe-l)); }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-wd { text-align: center; font-size: .82rem; font-weight: 700; color: var(--muted); padding: 4px 0; }
+.cal-cell { min-height: 52px; padding: 4px 0; border: 1px solid transparent; border-radius: 12px; background: var(--card); color: var(--text); font: inherit; display: flex; flex-direction: column; align-items: center; justify-content: space-between; }
+.cal-cell.out { visibility: hidden; }
+.cal-cell.past { opacity: .72; }
+.cal-cell.today { border-color: var(--accent); font-weight: 800; }
+.cal-cell[aria-selected="true"] { background: var(--accent); color: #fff8ee; }
+.dots { display: flex; gap: 3px; height: 8px; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
+.dot.d-task { background: #4f7c79; } .dot.d-rem { background: #d08a1e; } .dot.d-money { background: #a8507a; }
+.cal-cell[aria-selected="true"] .dot { box-shadow: 0 0 0 1px #fff8ee; }
+.cal-key { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 2px; font-size: .88rem; color: var(--muted); }
+.cal-body h4 { margin: 14px 2px 6px; font-size: 1.1rem; }
+.cal-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.cal-list .note { margin: 6px 2px; }
+
+/* ---------- Focus timer ---------- */
+.focus-dlg { text-align: center; }
+.focus-task { margin: 0 0 12px; font-weight: 600; overflow-wrap: anywhere; }
+.focus-ring { --p: 0; width: 210px; height: 210px; margin: 0 auto 14px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: radial-gradient(closest-side, var(--surface) 86%, transparent 87%), conic-gradient(var(--accent) calc(var(--p) * 1%), var(--surface-2) 0); }
+.focus-ring.break { background: radial-gradient(closest-side, var(--surface) 86%, transparent 87%), conic-gradient(var(--olive) calc(var(--p) * 1%), var(--surface-2) 0); }
+.focus-time { font-size: 2.8rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.focus-ring small { color: var(--muted); }
+.row.center { justify-content: center; }
+.focus-mini { position: fixed; z-index: 19; left: 50%; transform: translateX(-50%); bottom: calc(var(--nav-h) + var(--safe-b) + 18px); max-width: calc(100vw - 32px); min-height: 44px; padding: 8px 18px; border: 0; border-radius: 999px;
+  background: #2c180c; color: #fbf2dc; font: inherit; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: var(--shadow-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.focus-mini[hidden], body.kb-open .focus-mini, body.convo-open .focus-mini { display: none; }
+html.locked .focus-mini { visibility: hidden; }
+@media (min-width: 900px) { .focus-mini { bottom: 20px; } .cal-grid { max-width: 560px; margin: 0 auto; } }

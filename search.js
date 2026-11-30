@@ -22,7 +22,7 @@
       if (t.deleted) continue;
       const left = !t.daily && !t.done_at && t.day && t.day < H.dayKey();
       const when = t.daily ? (t.weekdays ? '↻ ' + H.maskText(t.weekdays) : '↻ Daily') : left ? 'Unfinished' : H.dayText(t.day || H.dayKey());
-      out.push({ group: 'Tasks', icon: H.isDone(t) ? '☑' : '☐', text: t.text, sub: [when, t.priority ? 'Top priority' : '', H.isDone(t) ? 'Done' : ''].filter(Boolean).join(' · '), at: t.updated_at, go: () => H.showTask(t.id) });
+      out.push({ group: 'Tasks', icon: H.isDone(t) ? '☑' : '☐', text: t.text, sub: [when, t.tag || '', t.priority ? 'Top priority' : '', H.isDone(t) ? 'Done' : ''].filter(Boolean).join(' · '), more: [t.tag || '', ...(t.subtasks || []).map(s => s.t)].join(' '), at: t.updated_at, go: () => H.showTask(t.id) });
     }
     const fmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
     for (const a of st.alarms) if (!a.deleted) out.push({ group: 'Reminders', icon: '⏰', text: a.text, sub: fmt.format(new Date(a.due_at)) + (a.done_at ? ' · Done' : ''), at: a.due_at, go: () => H.showAlarm(a.id) });

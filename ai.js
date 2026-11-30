@@ -46,7 +46,8 @@
   }
   function context() {
     const tasks = H.state.tasks.filter(t => !t.deleted).map(t => ({ id: t.id, text: t.text, done: H.isDone(t), daily: !!t.daily, priority: !!t.priority,
-      when: t.daily ? (t.weekdays ? 'every ' + H.maskText(t.weekdays) : 'every day') : t.day && t.day < H.dayKey() ? 'unfinished from ' + t.day : H.isLater(t) ? t.day : 'today' }));
+      when: t.daily ? (t.weekdays ? 'every ' + H.maskText(t.weekdays) : 'every day') : t.day && t.day < H.dayKey() ? 'unfinished from ' + t.day : H.isLater(t) ? t.day : 'today',
+      ...(t.tag ? { tag: t.tag } : {}), ...(t.subtasks && t.subtasks.length ? { steps: t.subtasks.map(s => (H.stepDone(t, s) ? '[x] ' : '[ ] ') + s.t) } : {}) }));
     const dayAgo = Date.now() - 864e5;
     const reminders = H.state.alarms.filter(a => !a.deleted && (!a.done_at || Date.parse(a.done_at) > dayAgo))
       .map(a => ({ id: a.id, text: a.text, due_at: localISO(new Date(a.due_at)), done: !!a.done_at, ...(a.repeat ? { repeats: H.repeatText(a) } : {}) }));
@@ -90,8 +91,9 @@
         const day = H.cleanDay(String(args.day));
         if (!day || day < H.dayKey()) return { ok: false, label: `Couldn’t add “${text}” for that date` };
       }
-      const t = await H.addTask(text, { daily: !!args.daily || !!weekdays, weekdays, day: args.day, priority });
-      return t ? { ok: true, label: `${priority ? '⚡ Top priority' : t.weekdays ? '↻ Weekly task added' : t.daily ? '↻ Daily task added' : '✓ Task added'}: ${t.text}${t.weekdays ? ` · ${H.maskText(t.weekdays)}` : H.isLater(t) ? ` · ${H.dayText(t.day)}` : ''}${full ? ' (Top Priorities was full)' : ''}` }
+      const t = await H.addTask(text, { daily: !!args.daily || !!weekdays, weekdays, day: args.day, priority,
+        tag: args.tag, steps: (Array.isArray(args.steps) ? args.steps : []).map(s => ({ t: String(s) })) });
+      return t ? { ok: true, label: `${priority ? '⚡ Top priority' : t.weekdays ? '↻ Weekly task added' : t.daily ? '↻ Daily task added' : '✓ Task added'}: ${t.text}${t.weekdays ? ` · ${H.maskText(t.weekdays)}` : H.isLater(t) ? ` · ${H.dayText(t.day)}` : ''}${t.subtasks.length ? ` · ${t.subtasks.length} steps` : ''}${t.tag ? ` · ${t.tag}` : ''}${full ? ' (Top Priorities was full)' : ''}` }
         : { ok: false, label: 'Couldn’t add that task' };
     }
     if (name === 'complete_task') {

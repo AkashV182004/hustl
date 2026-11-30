@@ -1255,4 +1255,14 @@ revoke all on function public.ai_age_set(text) from public, anon;
 grant execute on function public.ai_age_get() to authenticated;
 grant execute on function public.ai_age_set(text) to authenticated;
 
+-- ---------------------------------------------------------------------
+-- TASK DETAILS — steps inside a task, the person's own order, and one tag.
+-- A step is { id, t: words, d: the day it was ticked or null } (a repeating task's steps start again each day).
+-- pos is only set once a task has been moved; until then its place follows from when it was added.
+-- ---------------------------------------------------------------------
+alter table public.tasks add column if not exists subtasks jsonb
+  check (case when jsonb_typeof(subtasks) = 'array' then jsonb_array_length(subtasks) <= 20 and char_length(subtasks::text) <= 6000 else subtasks is null end);
+alter table public.tasks add column if not exists pos double precision;
+alter table public.tasks add column if not exists tag text check (char_length(tag) between 1 and 20);
+
 notify pgrst, 'reload schema';

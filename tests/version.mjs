@@ -14,12 +14,12 @@ const app = read('app.js').match(/APP_VERSION = '([\d.]+)'/)[1];
 const pkg = JSON.parse(read('package.json')).version;
 const sw = read('sw.js').match(/VERSION = 'hustl-v([\d.]+)'/)[1];
 const html = read('index.html');
-const tags = [...html.matchAll(/(?:href|src)="(styles\.css|config\.js|app\.js|sync\.js|chat\.js|ai\.js|money\.js|account\.js|summary\.js|notify\.js|search\.js|lock\.js)(?:\?v=([\d.]+))?"/g)];
+const tags = [...html.matchAll(/(?:href|src)="(styles\.css|config\.js|app\.js|sync\.js|chat\.js|ai\.js|money\.js|account\.js|summary\.js|notify\.js|calendar\.js|focus\.js|search\.js|lock\.js)(?:\?v=([\d.]+))?"/g)];
 
 console.log('\n▶ version ' + app);
 ok(pkg === app, `package.json matches (${pkg})`);
 ok(sw === app, `service worker cache matches (hustl-v${sw})`);
-ok(tags.length === 12, 'index.html loads all 12 app files');
+ok(tags.length === 14, 'index.html loads all 14 app files');
 for (const [, file, v] of tags) ok(v === app, `${file}?v=${v ?? '(none)'}`);
 ok(/cache: 'reload'/.test(read('sw.js')), 'service worker skips the HTTP cache when saving a new version');
 

@@ -152,6 +152,10 @@ There is no email, so a **recovery code** is the way back in after a forgotten p
 
 ## Planning, repeats and search
 - Adding a task asks **Just today**, **Tomorrow**, **Pick a date**, **Daily** or **Weekly** (chosen weekdays). Planned tasks wait under **Later**.
+- **Steps** inside a task (edit box; unfold to tick), one **tag** per task ("Read #study" or the edit box) with a filter row, and
+  **Reorder** (drag the handles, or arrow keys). Stored as `subtasks`, `tag` and `pos` on the task.
+- **Calendar**: a month with dots for tasks, reminders and money; tap a day to see it or add to it.
+- **Focus**: 15–60 minutes on one task, then a break. A reminder behind it rings if Hustl is closed. Minutes stay on the device.
 - Unfinished tasks from earlier days wait in a card: move the ticked ones to today, clear the rest (cleared by themselves after a week).
 - **Search** (top right, Ctrl+K on computers) covers tasks, reminders, notes, spending, chats and Hustl AI, on the device.
 - **Morning summary** (Settings): one notification a day at the time you choose, in your own time zone. `summary_prefs` and

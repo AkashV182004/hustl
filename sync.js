@@ -29,7 +29,7 @@
   // priorities and notes then stay on this device, and everything else keeps syncing.
   let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
-  const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays'];
+  const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag'];
   const missingCols = new Set();
   const missingColumn = e => {
     if (!e || !(e.code === '42703' || e.code === 'PGRST204')) return null;
@@ -89,10 +89,12 @@
   const fromRow = r => ({ id: r.id, text: r.text, created_at: iso(r.created_at), done_at: iso(r.done_at), updated_at: iso(r.updated_at), deleted: !!r.deleted,
     ...(r.priority === undefined ? {} : { priority: !!r.priority }),
     ...(r.daily === undefined ? {} : { daily: !!r.daily }), ...(r.day === undefined ? {} : { day: r.day }),
-    ...(r.weekdays === undefined ? {} : { weekdays: r.weekdays }) });
+    ...(r.weekdays === undefined ? {} : { weekdays: r.weekdays }), ...(r.subtasks === undefined ? {} : { subtasks: r.subtasks }),
+    ...(r.pos === undefined ? {} : { pos: r.pos }), ...(r.tag === undefined ? {} : { tag: r.tag }) });
   const toRow = (t, uid) => {
     const row = { id: t.id, user_id: uid, text: t.text, created_at: t.created_at, done_at: t.done_at, updated_at: t.updated_at, deleted: !!t.deleted,
-      priority: !!t.priority, daily: !!t.daily, day: t.day || null, weekdays: t.weekdays || null };
+      priority: !!t.priority, daily: !!t.daily, day: t.day || null, weekdays: t.weekdays || null,
+      subtasks: t.subtasks && t.subtasks.length ? t.subtasks : null, pos: t.pos ?? null, tag: t.tag || null };
     missingCols.forEach(c => delete row[c]);
     return row;
   };
@@ -145,8 +147,8 @@
       }
 
       // 1) Pull tasks that changed on the server since our cursor.
-      // Once after the weekly-repeat update: read every task again, so days chosen on another device aren't missed (or overwritten).
-      const allAgain = (await H.store.get('taskCols:' + uid, 0)) < 2;
+      // Once after an update that adds something to tasks (weekly repeats; steps, order and tags): read every task again, so days chosen on another device aren't missed (or overwritten).
+      const allAgain = (await H.store.get('taskCols:' + uid, 0)) < 3;
       let since = cursor && !allAgain ? new Date(new Date(cursor).getTime() - PULL_OVERLAP_MS).toISOString() : '1970-01-01T00:00:00.000Z';
       for (;;) {
         let { data, error } = await sb.from('tasks')
@@ -163,7 +165,7 @@
         if (data.length < PAGE) break;
       }
 
-      if (allAgain && !missingCols.has('weekdays')) await H.store.set('taskCols:' + uid, 2);
+      if (allAgain && !missingCols.has('weekdays') && !missingCols.has('subtasks') && !missingCols.has('pos') && !missingCols.has('tag')) await H.store.set('taskCols:' + uid, 3);
 
       // 2) Push local changes (the server ignores any that are older than what it has).
       const ids = [...outbox];

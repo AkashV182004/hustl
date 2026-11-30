@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.18.0';
+  const APP_VERSION = '2.19.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -143,7 +143,35 @@
     return new Intl.DateTimeFormat(undefined, opts).format(d);
   }
   const cleanDay = v => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !isNaN(parseDay(v)) && dayKey(parseDay(v)) === v ? v : null);
-  const sortTasks = () => state.tasks.sort((a, b) => (b.created_at > a.created_at ? 1 : b.created_at < a.created_at ? -1 : 0));
+  // Newest first, unless the person has moved a task (pos). Smaller = higher.
+  const order = t => (t.pos ?? -Date.parse(t.created_at) / 1000);
+  const sortTasks = () => state.tasks.sort((a, b) => order(a) - order(b) || (b.created_at > a.created_at ? 1 : b.created_at < a.created_at ? -1 : 0));
+
+  /* ---------------- Steps and tags ---------------- */
+  const STEP_MAX = 20, STEP_LEN = 100;
+  const shortId = () => uuid().replace(/-/g, '').slice(0, 8);
+  // A step: { id, t: words, d: the day it was ticked, or null }.
+  const cleanSteps = v => (Array.isArray(v) ? v : []).filter(s => s && typeof s.t === 'string' && s.t.trim()).slice(0, STEP_MAX)
+    .map(s => ({ id: typeof s.id === 'string' && s.id ? s.id.slice(0, 12) : shortId(), t: s.t.trim().replace(/\s+/g, ' ').slice(0, STEP_LEN), d: /^\d{4}-\d{2}-\d{2}$/.test(s.d) ? s.d : null }));
+  const stepDone = (t, s) => !!s.d && (!t.daily || s.d === dayKey());   // a repeating task's steps start again each day
+  const stepCount = t => { const l = t.subtasks || []; return { done: l.filter(s => stepDone(t, s)).length, all: l.length }; };
+  const TAGS = { Study: '#3f6aa0', Work: '#a8507a', Home: '#66753a', Health: '#b4442a', Personal: '#6a5aa8' };
+  const TAG_COLORS = ['#2f7470', '#8a5a1f', '#8c3f5f', '#4a6a2f', '#5b4b9a', '#a0522d', '#2f5f8a', '#7a4a7a'];
+  const tagColor = t => TAGS[t] || TAG_COLORS[[...t.toLowerCase()].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % TAG_COLORS.length];
+  const cleanNum = v => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Math.abs(v) < 1e15 ? Number(v) : null);
+  // One spelling per tag: "study" and "Study" are the same.
+  function cleanTag(v) {
+    const s = [...String(v ?? '').replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').trim().replace(/\s+/g, ' ')].slice(0, 20).join('').slice(0, 20).trim();
+    if (!s) return null;
+    const known = [...Object.keys(TAGS), ...state.tasks.filter(t => !t.deleted && t.tag).map(t => t.tag)].find(k => k.toLowerCase() === s.toLowerCase());
+    return known || s[0].toUpperCase() + s.slice(1);
+  }
+  // "Read chapter 3 #study" → the words and the tag.
+  function splitTag(text) {
+    const m = String(text).match(/^(.*\S)\s+#(\p{L}[\p{L}\p{N}\p{M}_-]{0,19})\s*$/u);
+    return m ? { text: m[1], tag: cleanTag(m[2]) } : { text, tag: null };
+  }
+  const usedTags = () => [...new Set(state.tasks.filter(t => !t.deleted && t.tag).map(t => t.tag))].sort((a, b) => a.localeCompare(b));
 
   /* ---------------- Streak math ---------------- */
   function currentStreak(log, now = new Date()) {
@@ -179,7 +207,7 @@
   const isDone = t => !!t.done_at && (!t.daily || dayKey(new Date(t.done_at)) === dayKey());
   const openPriorities = () => todayTasks().filter(t => t.priority && !isDone(t)).length;
 
-  async function addTask(text, { priority = false, daily = false, day = null, weekdays = null } = {}) {
+  async function addTask(text, { priority = false, daily = false, day = null, weekdays = null, tag = null, steps = null } = {}) {
     text = String(text || '').trim().slice(0, 500);
     if (!text) return null;
     const mask = cleanMask(weekdays);
@@ -188,15 +216,16 @@
     if (!day || day < dayKey()) day = dayKey();
     const ts = nowISO();
     const t = { id: uuid(), text, created_at: ts, done_at: null, updated_at: ts, deleted: false, priority: !!priority,
-      daily: !!daily, day: daily ? null : day, weekdays: daily ? mask : null };
+      daily: !!daily, day: daily ? null : day, weekdays: daily ? mask : null, subtasks: cleanSteps(steps), pos: null, tag: cleanTag(tag) };
     state.tasks.unshift(t);
+    sortTasks();
     await store.putTasks([t]);
     emit('tasks', [t]);
     return t;
   }
 
   // Fix a task's words, or change when it is: one day, every day, or chosen weekdays.
-  async function editTask(id, { text, daily, day, weekdays }) {
+  async function editTask(id, { text, daily, day, weekdays, steps, tag }) {
     const t = state.tasks.find(x => x.id === id && !x.deleted);
     if (!t) return { error: 'That task is gone.' };
     text = String(text || '').trim().slice(0, 500);
@@ -213,9 +242,40 @@
         t.daily = false; t.day = d; t.weekdays = null;
       }
     }
+    if (steps !== undefined) t.subtasks = cleanSteps(steps);
+    if (tag !== undefined) t.tag = cleanTag(tag);
     t.text = text; t.updated_at = nowISO();
     await store.putTasks([t]);
     emit('tasks', [t]);
+    return { task: t };
+  }
+
+  async function toggleStep(id, stepId) {
+    const t = state.tasks.find(x => x.id === id && !x.deleted), s = t && (t.subtasks || []).find(x => x.id === stepId);
+    if (!s) return null;
+    s.d = stepDone(t, s) ? null : dayKey();
+    t.updated_at = nowISO();
+    await store.putTasks([t]);
+    emit('tasks', [t]);
+    return { task: t, step: s };
+  }
+
+  // Put a task between two others of its list (either may be missing: the top or the end).
+  async function moveTask(id, afterId, beforeId) {
+    const t = state.tasks.find(x => x.id === id), a = state.tasks.find(x => x.id === afterId), b = state.tasks.find(x => x.id === beforeId);
+    if (!t || (!a && !b)) return null;
+    const changed = [t], now = -Date.now() / 1000;
+    let lo = a ? order(a) : null, hi = b ? order(b) : null;
+    if (lo !== null && hi !== null && hi - lo < 1e-6) {   // no room left between them: spread the list out again
+      const list = state.tasks.filter(x => !x.deleted && x.id !== id);
+      list.forEach((x, i) => { x.pos = order(list[0]) + i; x.updated_at = nowISO(); if (!changed.includes(x)) changed.push(x); });
+      lo = order(a); hi = order(b);
+    }
+    t.pos = lo === null ? (hi > now ? (hi + now) / 2 : hi - .5) : hi === null ? lo + 1 : (lo + hi) / 2;   // the top stays below anything added later
+    t.updated_at = nowISO();
+    sortTasks();
+    await store.putTasks(changed);
+    emit('tasks', changed);
     return { task: t };
   }
 
@@ -380,18 +440,18 @@
     if (moved.length) saveAlarms();
   }
 
-  async function addAlarm(textIn, due, rep = {}) {
+  async function addAlarm(textIn, due, rep = {}, { quiet = false } = {}) {
     const c = checkAlarm(textIn, due);
     if (c.error) return c;
     const { text } = c, again = repeatFields(rep, c.at), at = again.starts_at ? new Date(again.starts_at) : c.at;
     if (liveAlarms().filter(a => !a.done_at).length >= ALARM_MAX) return { error: `You can have up to ${ALARM_MAX} alarms set.` };
     const ts = nowISO();
-    const a = { id: uuid(), text, due_at: at.toISOString(), done_at: null, deleted: false, updated_at: ts, announce: true, ...again };
+    const a = { id: uuid(), text, due_at: at.toISOString(), done_at: null, deleted: false, updated_at: ts, ...(quiet ? {} : { announce: true }), ...again };
     state.alarms.push(a);
     await saveAlarms();
     emit('alarms', [a]);
     renderAlarms(); scheduleAlarms();
-    notifyAdded('⏰ Reminder set', `${a.text}\n${fmtAlarmTime(a.due_at)}`, 'alarm-set-' + a.id);
+    if (!quiet) notifyAdded('⏰ Reminder set', `${a.text}\n${fmtAlarmTime(a.due_at)}`, 'alarm-set-' + a.id);
     return { alarm: a };
   }
 
@@ -427,6 +487,8 @@
     return changeAlarm(id, next ? { done_at: null, due_at: new Date(next).toISOString() } : { done_at: nowISO() });
   };
   const deleteAlarm = id => changeAlarm(id, { deleted: true });
+  // Removes a reminder, and its pop-up if it is ringing right now.
+  const dropAlarm = async id => { if (ringing === id) closeAlarm(); return changeAlarm(id, { deleted: true }); };
   const snoozeAlarm = (id, minutes = SNOOZE_MIN) => changeAlarm(id, { done_at: null, due_at: new Date(Date.now() + minutes * 60000).toISOString() });
 
   // Rows that came from the server get `synced` = their updated_at; a row whose synced differs still has to be uploaded.
@@ -729,7 +791,7 @@
   function ring(a, missed) {
     alarmQueue.push({ id: a.id, missed });
     chime();
-    try { navigator.vibrate && navigator.vibrate([300, 150, 300, 150, 600]); } catch {}
+    try { if (navigator.vibrate && canBuzz()) navigator.vibrate([300, 150, 300, 150, 600]); } catch {}
     notifyAlarm(a, missed);
     showNextAlarm();
   }
@@ -921,9 +983,13 @@
       clean.priority = r.priority === undefined ? !!(local && local.priority) : !!r.priority;
       if (r.daily === undefined && local) clean.daily = !!local.daily;
       if (r.weekdays === undefined) clean.weekdays = local ? local.weekdays || null : null;
+      for (const [k, fix] of [['subtasks', cleanSteps], ['pos', cleanNum], ['tag', cleanTag]]) clean[k] = r[k] === undefined ? (local ? local[k] ?? (k === 'subtasks' ? [] : null) : k === 'subtasks' ? [] : null) : fix(r[k]);
       if (r.day === undefined) clean.day = local ? local.day || null : (clean.daily ? null : dayKey(new Date(clean.created_at)));
       if (!local) { state.tasks.push(clean); byId.set(clean.id, clean); changed.push(clean); }
-      else if (clean.updated_at === local.updated_at && local.weekdays === undefined) { local.weekdays = clean.weekdays; changed.push(local); }   // from before weekly repeats
+      else if (clean.updated_at === local.updated_at && ['weekdays', 'subtasks', 'pos', 'tag'].some(k => local[k] === undefined)) {   // from before this device knew about these
+        for (const k of ['weekdays', 'subtasks', 'pos', 'tag']) if (local[k] === undefined) local[k] = clean[k];
+        changed.push(local);
+      }
       else if (clean.updated_at > local.updated_at) { Object.assign(local, clean); changed.push(local); }
     }
     let logChanged = false;
@@ -1007,6 +1073,7 @@
   const SVG_TICK = 'M7.5 12.5l3.2 3.2 6.3-7.4';
   const SVG_BOLT = 'M13.5 2L5 13.5h6L9.5 22 19 9.5h-6.2z';
 
+  let dragging = false, redrawAfterDrag = false;
   let foundId = null;   // the task search has just pointed out
   function taskEl(t) {
     const li = document.createElement('li');
@@ -1032,6 +1099,20 @@
       tag.title = !t.daily ? 'Planned ahead' : t.weekdays ? 'Comes back on these days' : 'Comes back every day';
       $('.task-text', li).appendChild(tag);
     }
+    if (t.tag) {
+      const chip = document.createElement('span');
+      chip.className = 'daily-tag tag-chip'; chip.textContent = t.tag; chip.style.setProperty('--tc', tagColor(t.tag));
+      $('.task-text', li).appendChild(chip);
+    }
+    if (t.subtasks && t.subtasks.length) li.appendChild(stepsEl(t));
+    if (state.reorder) {
+      const grip = document.createElement('button');
+      grip.type = 'button'; grip.className = 'task-grip';
+      grip.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8.5h14M5 12h14M5 15.5h14"/></svg>';
+      grip.setAttribute('aria-label', `Move: ${t.text}. Drag, or use the up and down arrow keys.`);
+      li.classList.add('reorder');
+      li.appendChild(grip);
+    }
     if (later && t.daily) $('.task-check', li).disabled = true;   // a weekly task is ticked on its own days
     $('.task-check', li).setAttribute('aria-label', (done ? 'Mark not done: ' : 'Mark done: ') + t.text);
     const prio = $('.task-prio', li);
@@ -1039,6 +1120,27 @@
     prio.title = t.priority ? 'Move back to tasks' : 'Make it a top priority';
     $('.task-del', li).setAttribute('aria-label', 'Delete: ' + t.text);
     return li;
+  }
+
+  const openSteps = new Set();   // tasks whose steps are unfolded
+  function stepsEl(t) {
+    const box = document.createElement('div'), n = stepCount(t), open = openSteps.has(t.id);
+    box.className = 'task-steps';
+    const head = document.createElement('button');
+    head.type = 'button'; head.className = 'steps-head' + (n.done === n.all ? ' all' : ''); head.setAttribute('aria-expanded', String(open));
+    head.textContent = `${open ? '▾' : '▸'} ${n.done}/${n.all} steps`;
+    box.appendChild(head);
+    if (open) {
+      const ul = document.createElement('ul');
+      for (const s of t.subtasks) {
+        const li = document.createElement('li'), label = document.createElement('label'), c = document.createElement('input'), w = document.createElement('span');
+        c.type = 'checkbox'; c.className = 'step-check'; c.dataset.step = s.id; c.checked = stepDone(t, s); c.disabled = isLater(t) && t.daily;
+        w.textContent = s.t;
+        label.append(c, w); li.appendChild(label); ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+    return box;
   }
 
   function matchesFilter(t) {
@@ -1057,10 +1159,19 @@
 
   function renderList(flipId) {
     // Tasks to Complete: everything that isn't a top priority (filtered); Top Priorities: open ones first, then done.
+    if (dragging) { redrawAfterDrag = true; return; }   // never under someone's finger
+    const tags = usedTags();
+    if (state.tagFilter && !tags.includes(state.tagFilter)) state.tagFilter = null;
+    const tagged = t => !state.tagFilter || t.tag === state.tagFilter;
+    renderTags(tags);
+    const canMove = state.filter === 'active' || state.filter === 'all';
+    if (!canMove) state.reorder = false;
+    els.reorder.hidden = !canMove; els.reorder.setAttribute('aria-pressed', String(!!state.reorder));
+    els.reorder.textContent = state.reorder ? '✓ Finish' : '⇅ Reorder';
     const later = visibleTasks().filter(isLater);
-    const list = state.filter === 'later' ? later.map(t => [nextDay(t), t]).sort((a, b) => a[0].localeCompare(b[0])).map(x => x[1])
-      : todayTasks().filter(t => !t.priority).filter(matchesFilter);
-    const prio = todayTasks().filter(t => t.priority).sort((a, b) => isDone(a) - isDone(b));
+    const list = ( state.filter === 'later' ? later.map(t => [nextDay(t), t]).sort((a, b) => a[0].localeCompare(b[0])).map(x => x[1])
+      : todayTasks().filter(t => !t.priority).filter(matchesFilter)).filter(tagged);
+    const prio = todayTasks().filter(t => t.priority).filter(tagged).sort((a, b) => isDone(a) - isDone(b));
     els.laterTab.textContent = later.length ? `Later (${later.length})` : 'Later';
     renderCarry();
     els.list.replaceChildren(...list.map(withFlip(flipId)), ...blankRows(4 - list.length));
@@ -1071,10 +1182,21 @@
       : 'Tap ⚡ on any task to make it a top priority (up to 6).';
     const total = todayTasks().filter(t => !t.priority).length;
     els.empty.hidden = list.length > 0;
-    els.empty.textContent = state.filter === 'later' ? 'Nothing planned ahead. Add a task for tomorrow or any date 📅' : total === 0 ? 'Quiet page… write your first task above ✒️'
+    els.empty.textContent = state.tagFilter ? `Nothing tagged ${state.tagFilter} here.` : state.filter === 'later' ? 'Nothing planned ahead. Add a task for tomorrow or any date 📅' : total === 0 ? 'Quiet page… write your first task above ✒️'
       : state.filter === 'done' ? 'Nothing ticked off yet. You’ve got this ✒️'
       : state.filter === 'active' ? 'Every task done. Encore? 🎸' : 'Quiet page… write your first task above ✒️';
     renderFooter();
+  }
+
+  function renderTags(tags) {
+    els.tagRow.hidden = !tags.length;
+    els.tagRow.replaceChildren(...(tags.length ? [null, ...tags] : []).map(t => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'tag-btn'; b.textContent = t || 'All'; b.dataset.tag = t || '';
+      b.setAttribute('aria-pressed', String((state.tagFilter || null) === t));
+      if (t) b.style.setProperty('--tc', tagColor(t));
+      return b;
+    }));
   }
 
   // Not finished yesterday (or earlier this week): ask what to do, instead of clearing them.
@@ -1291,7 +1413,8 @@
 
   /* ---------------- Phone app: install card, Back button, keyboard, badge, haptics ---------------- */
   const isPhone = () => matchMedia('(pointer: coarse)').matches || /android|iphone|ipad|ipod/i.test(navigator.userAgent);
-  const buzz = ms => { try { if (isPhone()) navigator.vibrate?.(ms); } catch {} };
+  const canBuzz = () => !navigator.userActivation || navigator.userActivation.hasBeenActive;   // browsers refuse before the first tap
+  const buzz = ms => { try { if (isPhone() && canBuzz()) navigator.vibrate?.(ms); } catch {} };
 
   // The card at the top of Tasks: first install Hustl (phones), then allow notifications so alarms
   // reach you even when it's closed. "Not now" hides that step for a week.
@@ -1450,12 +1573,14 @@
   function bind() {
     const onAdd = (form, input, opts) => form.addEventListener('submit', async e => {
       e.preventDefault();
-      const text = input.value;
+      const { text, tag } = splitTag(input.value);
       input.value = '';
       if (opts.priority && openPriorities() >= PRIORITY_MAX) { toast('Top Priorities holds six. Finish one first ✒️'); return; }
-      const t = await addTask(text, { priority: !!opts.priority, daily: !!opts.daily, day: opts.day, weekdays: opts.weekdays });
+      const t = await addTask(text, { priority: !!opts.priority, daily: !!opts.daily, day: opts.day, weekdays: opts.weekdays, tag });
       if (!t) { input.focus(); return; }
       if (opts.added) opts.added(t);
+      if (t.tag && state.tagFilter && t.tag !== state.tagFilter) state.tagFilter = null;   // show what was just added
+      else if (!t.tag && state.tagFilter) state.tagFilter = null;
       if (state.filter === 'done' || (state.filter === 'later' && !isLater(t))) setFilter('active', false);
       render(t.id);
       // ready for the next one, unless you've already moved on to another box
@@ -1513,6 +1638,19 @@
     const onListClick = async e => {
       const li = e.target.closest('.task'); if (!li) return;
       const id = li.dataset.id;
+      if (e.target.closest('.task-grip')) return;
+      if (e.target.closest('.steps-head')) { if (openSteps.has(id)) openSteps.delete(id); else openSteps.add(id); renderList(); return; }
+      const stepBox = e.target.closest('.step-check');
+      if (stepBox) {
+        const r = await toggleStep(id, stepBox.dataset.step);
+        if (!r) return;
+        const n = stepCount(r.task);
+        renderList();
+        buzz(8);
+        if (n.done === n.all && !isDone(r.task)) toast('All steps done ✓', { actionLabel: 'Tick the task', action: async () => { if (!isDone(r.task)) { await toggleTask(id); render(); } } });
+        return;
+      }
+      if (e.target.closest('.task-steps')) return;
       const inPrio = !!li.closest('#prioList');
       if (e.target.closest('.task-check')) {
         const r = await toggleTask(id); if (!r) return;
@@ -1547,6 +1685,57 @@
         setTimeout(render, 430);
       } else if (e.target.closest('.task-text')) openTaskEdit(id);
     };
+    els.tagRow.addEventListener('click', e => { const b = e.target.closest('.tag-btn'); if (!b) return; state.tagFilter = b.dataset.tag || null; renderList(); });
+    els.reorder.addEventListener('click', () => { state.reorder = !state.reorder; renderList(); if (state.reorder) toast('Drag a task by its handle ≡'); });
+    // Dragging by the handle (touch, pen or mouse), or the arrow keys on it.
+    const drop = async li => {
+      const near = dir => { let n = li[dir]; while (n && !n.classList.contains('task')) n = n[dir]; return n ? n.dataset.id : null; };
+      await moveTask(li.dataset.id, near('previousElementSibling'), near('nextElementSibling'));
+    };
+    const onGrip = e => {
+      const grip = e.target.closest('.task-grip'); if (!grip || (e.pointerType === 'mouse' && e.button)) return;
+      e.preventDefault();
+      const li = grip.closest('.task'), ul = li.parentElement;
+      let moved = false, y = e.clientY, raf = 0;
+      dragging = true; li.classList.add('dragging'); buzz(10);
+      const place = () => {
+        const others = [...ul.querySelectorAll('.task')].filter(x => x !== li);
+        const next = others.find(x => { const r = x.getBoundingClientRect(); return y < r.top + r.height / 2; });
+        const want = next || null, last = others[others.length - 1];
+        if (want) { if (li.nextElementSibling !== want) { ul.insertBefore(li, want); moved = true; } }
+        else if (last && last.nextElementSibling !== li) { last.after(li); moved = true; }
+      };
+      const scroll = () => {
+        const top = 90, bottom = innerHeight - 120, d = y < top ? -(top - y) / 6 : y > bottom ? (y - bottom) / 6 : 0;
+        if (d) { scrollBy(0, d); place(); }
+        raf = requestAnimationFrame(scroll);
+      };
+      raf = requestAnimationFrame(scroll);
+      const move = ev => { if (ev.pointerId !== e.pointerId) return; y = ev.clientY; place(); };
+      const end = async ev => {
+        if (ev.pointerId !== e.pointerId) return;
+        removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+        cancelAnimationFrame(raf);
+        li.classList.remove('dragging');
+        if (moved && ev.type === 'pointerup') await drop(li);
+        dragging = false;
+        if (moved || redrawAfterDrag) { redrawAfterDrag = false; renderList(); }
+      };
+      addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+    };
+    const onGripKey = async e => {
+      const grip = e.target.closest('.task-grip'), dir = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+      if (!grip || !dir) return;
+      e.preventDefault();
+      const li = grip.closest('.task'), all = [...li.parentElement.querySelectorAll('.task')], i = all.indexOf(li), to = all[i + dir];
+      if (!to) return;
+      if (dir < 0) to.before(li); else to.after(li);
+      await drop(li);
+      renderList();
+      const again = $$('#taskList .task, #prioList .task').find(x => x.dataset.id === li.dataset.id);
+      if (again) $('.task-grip', again).focus();
+    };
+    for (const ul of [els.list, els.prioList]) { ul.addEventListener('pointerdown', onGrip); ul.addEventListener('keydown', onGripKey); }
     els.list.addEventListener('click', onListClick);
     els.prioList.addEventListener('click', onListClick);
     // Enter or Space on a task's or reminder's words opens it, like a button
@@ -1556,9 +1745,42 @@
     els.alarmList.addEventListener('keydown', keyOpens('.alarm-main'));
 
     // Editing a task
-    const te = { dlg: $('#taskEditDlg'), form: $('#taskEditForm'), text: $('#taskEditText'), msg: $('#taskEditMsg'), date: $('#taskEditDate'), dateRow: $('#taskEditDateRow'), days: $('#taskEditDays'), kinds: $$('#taskEditForm [data-edit-kind]') };
+    const te = { dlg: $('#taskEditDlg'), form: $('#taskEditForm'), text: $('#taskEditText'), msg: $('#taskEditMsg'), date: $('#taskEditDate'), dateRow: $('#taskEditDateRow'), days: $('#taskEditDays'), kinds: $$('#taskEditForm [data-edit-kind]'),
+      steps: $('#taskEditSteps'), newStep: $('#taskEditNewStep'), addStep: $('#taskEditAddStep'), tags: $('#taskEditTags'), newTag: $('#taskEditNewTag'), focus: $('#taskEditFocus') };
     const teDays = weekdayPicker(te.days);
-    let teId = null, teNow = 'once';
+    let teId = null, teNow = 'once', teSteps = [], teTag = null;
+    const teDrawSteps = () => {
+      te.steps.replaceChildren(...teSteps.map((s, i) => {
+        const li = document.createElement('li'), inp = document.createElement('input'), x = document.createElement('button');
+        inp.type = 'text'; inp.className = 'field'; inp.maxLength = STEP_LEN; inp.value = s.t; inp.setAttribute('aria-label', `Step ${i + 1}`);
+        inp.addEventListener('input', () => { s.t = inp.value; });
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); te.newStep.focus(); } });
+        x.type = 'button'; x.className = 'icon-plain'; x.textContent = '✕'; x.setAttribute('aria-label', `Remove step ${i + 1}`);
+        x.addEventListener('click', () => { teSteps.splice(i, 1); teDrawSteps(); });
+        li.append(inp, x);
+        return li;
+      }));
+      te.newStep.parentElement.hidden = teSteps.length >= STEP_MAX;
+    };
+    const teAddStep = () => {
+      const v = te.newStep.value.trim();
+      if (v && teSteps.length < STEP_MAX) { teSteps.push({ id: shortId(), t: v.slice(0, STEP_LEN), d: null }); te.newStep.value = ''; teDrawSteps(); }
+      te.newStep.focus();
+    };
+    te.addStep.addEventListener('click', teAddStep);
+    te.newStep.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); teAddStep(); } });
+    const teDrawTags = () => {
+      const all = [...new Set([...Object.keys(TAGS), ...usedTags(), ...(teTag ? [teTag] : [])])];
+      te.tags.replaceChildren(...[null, ...all].map(t => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'tag-btn'; b.textContent = t || 'None'; b.setAttribute('aria-pressed', String(teTag === t));
+        if (t) b.style.setProperty('--tc', tagColor(t));
+        b.addEventListener('click', () => { teTag = t; te.newTag.value = ''; teDrawTags(); });
+        return b;
+      }));
+    };
+    te.newTag.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); const t = cleanTag(te.newTag.value); if (t) { teTag = t; te.newTag.value = ''; teDrawTags(); } } });
+    te.focus.addEventListener('click', () => { const t = state.tasks.find(x => x.id === teId); te.dlg.close(); if (t && window.HustlFocus) window.HustlFocus.open(t); });
     const teKind = k => {
       teNow = k;
       te.kinds.forEach(b => b.setAttribute('aria-checked', String(b.dataset.editKind === k)));
@@ -1571,6 +1793,8 @@
       teId = id; te.text.value = t.text; te.msg.textContent = '';
       te.date.value = t.daily ? dayKey() : t.day || dayKey(); te.date.min = te.date.value < dayKey() ? te.date.value : dayKey();
       teDays.mask = t.weekdays || 0;
+      teSteps = (t.subtasks || []).map(s => ({ ...s })); te.newStep.value = ''; teDrawSteps();
+      teTag = t.tag || null; te.newTag.value = ''; teDrawTags();
       teKind(!t.daily ? 'once' : t.weekdays ? 'weekly' : 'daily');
       te.dlg.showModal();
     };
@@ -1580,7 +1804,8 @@
     te.form.addEventListener('submit', async e => {
       e.preventDefault();
       if (teNow === 'weekly' && !teDays.mask) { te.msg.textContent = 'Pick at least one day.'; return; }
-      const r = await editTask(teId, { text: te.text.value.replace(/\s*\n\s*/g, ' '), daily: teNow !== 'once', weekdays: teNow === 'weekly' ? teDays.mask : null, day: te.date.value });
+      const r = await editTask(teId, { text: te.text.value.replace(/\s*\n\s*/g, ' '), daily: teNow !== 'once', weekdays: teNow === 'weekly' ? teDays.mask : null, day: te.date.value,
+        steps: te.newStep.value.trim() ? [...teSteps, { t: te.newStep.value }] : teSteps, tag: te.newTag.value.trim() ? te.newTag.value : teTag });
       if (r.error) { te.msg.textContent = r.error; te.text.focus(); return; }
       te.dlg.close(); render(); toast('Saved ✓');
     });
@@ -1742,6 +1967,7 @@
   async function boot() {
     Object.assign(els, {
       laterTab: $('.ftab[data-filter="later"]'), kindDate: $('#kindDate'), kindDays: $('#kindDays'), kindAdd: $('#kindAdd'),
+      tagRow: $('#tagRow'), reorder: $('#reorderBtn'),
       alarmRepeat: $('#alarmRepeat'), alarmDays: $('#alarmDays'),
       carry: $('#carryCard'), carryTitle: $('#carryTitle'), carryList: $('#carryList'), carryGo: $('#carryGo'),
       form: $('#addForm'), input: $('#taskInput'), list: $('#taskList'), empty: $('#emptyState'),
@@ -1799,7 +2025,7 @@
 
   /* Public API for sync.js / chat.js (and debugging). */
   window.Hustl = {
-    version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, completeAlarm, repeatTime, repeatText, deleteAlarm, editTask, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
+    version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, completeAlarm, repeatTime, repeatText, deleteAlarm, editTask, toggleStep, moveTask, stepCount, stepDone, tagColor, cleanTag, usedTags, order, dropAlarm, chime, buzz, setFilter, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
     EXPENSE_CATS, INCOME_CATS, addMoney, changeMoney, addIncome, mergeIncomes, addRepeat, changeRepeat, stopRepeat, mergeRepeats, runRepeats, repeatDays, nextRepeat, saveIncomes, saveRepeats, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount,
     takeOpen: type => { const o = openLater; if (!o || o.type !== type) return null; openLater = null; return o; },

@@ -56,7 +56,9 @@ export const TOOLS = [
       daily: { type: 'boolean', description: 'true = every day; false = one day.' },
       day: { type: 'string', description: 'For a one-day task on another day: the date as YYYY-MM-DD (today or later). Leave out for today.' },
       weekdays: { type: 'array', items: { type: 'string', enum: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] }, description: 'For a task that repeats only on some days of the week. Leave out otherwise.' },
-      priority: { type: 'boolean', description: 'true = a top priority.' } }, required: ['text'] } },
+      priority: { type: 'boolean', description: 'true = a top priority.' },
+      tag: { type: 'string', description: 'One short tag, only if they name one (Study, Work, Home, Health, Personal or their own).' },
+      steps: { type: 'array', items: { type: 'string' }, description: 'Small steps inside the task, when they ask to break it down (at most 20, each short).' } }, required: ['text'] } },
   { name: 'complete_task', description: 'Tick a task as done for today.',
     parametersJsonSchema: { type: 'object', properties: { task_id: { type: 'string', description: 'The id of an existing task from the list.' } }, required: ['task_id'] } },
   { name: 'set_priority', description: 'Move an existing task onto (priority=true) or off (priority=false) the Top Priorities list.',
@@ -113,7 +115,7 @@ const clip = (s, n) => String(s ?? '').slice(0, n);
 /** The instructions for the model: who it is, the time, and the person's lists (as data). */
 export function systemPrompt(context = {}) {
   const tasks = (Array.isArray(context.tasks) ? context.tasks : []).slice(0, MAX_ITEMS).map(t => ({
-    id: clip(t.id, 64), text: clip(t.text, 200), done_today: !!t.done, daily: !!t.daily, priority: !!t.priority, when: clip(t.when, 40) || undefined }));
+    id: clip(t.id, 64), text: clip(t.text, 200), done_today: !!t.done, daily: !!t.daily, priority: !!t.priority, when: clip(t.when, 40) || undefined, tag: clip(t.tag, 20) || undefined, steps: Array.isArray(t.steps) ? t.steps.slice(0, 20).map(x => clip(x, 110)) : undefined }));
   const reminders = (Array.isArray(context.reminders) ? context.reminders : []).slice(0, MAX_ITEMS).map(r => ({
     id: clip(r.id, 64), text: clip(r.text, 200), due_at: clip(r.due_at, 40), done: !!r.done, repeats: clip(r.repeats, 40) || undefined }));
   return [

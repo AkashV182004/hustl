@@ -164,7 +164,7 @@ export function createFakeServer() {
     const { table, filters = [] } = p;
     if (table === 'tasks') {
       if (api.oldSchema) {   // a database from before the priority / daily-task updates
-        const col = ['priority', 'daily', 'day', 'weekdays'].find(c => new RegExp('\\b' + c + '\\b').test(p.columns || '') || (p.rows || []).some(r => c in r));
+        const col = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag'].find(c => new RegExp('\\b' + c + '\\b').test(p.columns || '') || (p.rows || []).some(r => c in r));
         if (col) return { error: { code: 'PGRST204', message: `Could not find the '${col}' column of 'tasks' in the schema cache` } };
       }
       if (p.op === 'select') {
@@ -178,7 +178,8 @@ export function createFakeServer() {
           const ex = db.tasks.get(r.id);
           if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue; // last write wins
-          db.tasks.set(r.id, { ...r, server_updated_at: tick() });
+          if ((r.tag || '').length > 20 || (r.subtasks && (!Array.isArray(r.subtasks) || r.subtasks.length > 20 || JSON.stringify(r.subtasks).length > 6000))) return { error: { code: '23514', message: 'check constraint' } };
+          db.tasks.set(r.id, { ...(ex || {}), ...r, server_updated_at: tick() });
           emit('tasks', 'UPDATE', db.tasks.get(r.id));
         }
         return { data: null };

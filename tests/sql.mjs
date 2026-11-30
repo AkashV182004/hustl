@@ -316,6 +316,13 @@ await db.exec(`delete from auth.users where id = '${AN}'`);
 ok(await count(`select count(*) n from public.blocks where '${AN}' in (blocker_id, blocked_id)`) === 0 && await count(`select count(*) n from public.reports where '${AN}' in (reporter_id, reported_id)`) === 0, 'deleting the account removes its blocks and reports');
 await db.exec(`delete from auth.users where id in ('${BE}', '${CA}') or email like 'rpt%@x.test'`);
 
+console.log('\n▶ steps, order and tags');
+const put = (col, v) => as(U1, `update public.tasks set ${col} = $1, updated_at = now() + interval '5 seconds' where id = '${PT}'`, [v]);
+ok(!(await put('subtasks', JSON.stringify([{ id: 'a', t: 'one', d: null }]))).error && !(await put('pos', -1.5)).error && !(await put('tag', 'Study')).error, 'a task keeps its steps, place and tag');
+ok((await as(U1, `select subtasks, pos, tag from public.tasks where id = '${PT}'`)).rows[0].subtasks[0].t === 'one', 'and gives them back');
+for (const [c, v, why] of [['subtasks', '{"a":1}', 'steps that aren’t a list'], ['subtasks', '"x"', 'a bare word'], ['subtasks', JSON.stringify(Array(21).fill({ t: 'x' })), '21 steps'], ['subtasks', JSON.stringify([{ t: 'x'.repeat(7000) }]), 'a huge step'], ['tag', 'x'.repeat(21), 'a long tag'], ['tag', '', 'an empty tag']]) ok(!!(await put(c, v)).error, `refuses ${why}`);
+ok(!(await put('subtasks', null)).error && !(await put('tag', null)).error, 'and they can be removed');
+
 console.log('\n▶ repeating reminders');
 const latest = async (starts, rep, days, tz, now) => { const v = (await db.query('select public.alarm_latest($1, $2, $3, $4, $5) as v', [starts, rep, days, tz, now])).rows[0].v; return v && new Date(v).toISOString(); };
 const IST = 'Asia/Kolkata';
