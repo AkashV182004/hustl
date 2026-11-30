@@ -151,7 +151,7 @@ const { page: ai } = await device('ai', { permissions: ['camera'], colorScheme: 
 await signIn(ai, 'zoe'); await ai.waitForSelector('#acctSignedIn:not([hidden])');
 const say = async (t, reply) => { fake.ai = () => ({ json: reply }); await ai.click('.radio-key[data-screen="ai"]'); await ai.fill('#aiText', t); await ai.click('#aiSend'); await until(ai, x => [...document.querySelectorAll('#aiLog .ai-msg.bot p')].some(p => p.textContent === x), reply.text); };
 await say('hi', { text: 'Hello!', actions: [] });
-ok(fake.aiCalls.at(-1).body.context.money === null, 'nothing recorded → nothing about money is sent');
+ok(fake.aiCalls.at(-1).body.context.money === null && fake.aiCalls.at(-1).body.context.money_shared === false, 'nothing about money is sent at first');
 await say('Spent 250 on lunch and got 2000 pocket money', { text: 'Noted both.', actions: [{ name: 'add_expense', args: { amount: 250, category: 'food', note: 'Lunch' } }, { name: 'add_income', args: { amount: 2000, category: 'pocket' } }] });
 ok(await ai.evaluate(() => window.Hustl.state.expenses.some(e => e.amount === 250 && e.category === 'food' && e.note === 'Lunch') && window.Hustl.state.incomes.some(e => e.amount === 2000 && e.category === 'pocket')), '"spent 250 on lunch" is saved, and income');
 const cards = await ai.locator('#aiLog .ai-card').allTextContents();
@@ -161,12 +161,32 @@ ok(await until(ai, () => window.Hustl.state.expenses.every(e => e.deleted) && do
 await say('Rent 8000 every month from today, and 2 wrong ones', { text: 'Rent set.', actions: [{ name: 'add_expense', args: { amount: 8000, category: 'bills', note: 'Rent', repeat: 'month' } }, { name: 'add_expense', args: { amount: -5, category: 'food' } }, { name: 'add_expense', args: { amount: 90, category: 'food', day: '2030-01-01' } }, { name: 'add_expense', args: { amount: 40, category: 'casino', note: '<img src=x onerror="window.__p=1">' } }] });
 ok(await ai.evaluate(() => window.Hustl.state.repeats.length === 1 && window.Hustl.state.expenses.filter(e => !e.deleted && e.note === 'Rent').length === 1), 'repeating ones too');
 ok((await ai.locator('#aiLog .ai-card.fail').count()) === 2 && await ai.evaluate(() => window.Hustl.state.expenses.some(e => e.amount === 40 && e.category === 'other') && !window.__p), 'bad amounts and future dates are refused; an unknown category becomes Other; text stays text');
+await say('How much this month?', { text: 'I can’t see that.', actions: [] });
+ok(fake.aiCalls.at(-1).body.context.money === null && !JSON.stringify(fake.aiCalls.at(-1).body.context).includes('8000'), 'off by default: totals and entries are not sent, though adding by chat works');
+await ai.click('.radio-key[data-screen="settings"]');
+ok(await ai.locator('#aiSharePanel').isVisible() && !(await ai.isChecked('#aiShareMoney')), 'the switch is in Settings, off');
+await ai.locator('#aiSharePanel').scrollIntoViewIfNeeded(); await ai.locator('#aiSharePanel .toggle').click();
+ok(await toast(ai, 'can now see your Money'), 'turning it on');
+await shot(ai, 'phone-android-ai-share.png');
+await ai.reload(); await ai.evaluate(() => window.Hustl.ready);
+ok(await until(ai, () => document.querySelector('#aiShareMoney').checked), 'is remembered');
 await say('How much this month?', { text: 'About ₹8,040.', actions: [] });
 const m = fake.aiCalls.at(-1).body.context.money;
 ok(m.months.length === 3 && m.months[0].spent === 8040 && m.months[0].income === 2000 && m.months[0].by_category.bills === 8000 && m.repeats[0].note === 'Rent' && m.recent.length === 2, 'it gets exact totals to answer from');
 const id = m.recent.find(x => x.note === 'Rent').id;
 await say('Remove the rent I paid', { text: 'Removed.', actions: [{ name: 'delete_expense', args: { expense_id: id } }, { name: 'delete_expense', args: { expense_id: 'nope' } }] });
 ok(await ai.evaluate(i => window.Hustl.state.expenses.find(e => e.id === i).deleted, id), 'and can remove one when asked');
+
+await ai.click('.radio-key[data-screen="settings"]'); await ai.locator('#aiSharePanel .toggle').click();
+await say('And now?', { text: 'Not shared.', actions: [] });
+ok(fake.aiCalls.at(-1).body.context.money === null, 'turning it off stops it at once');
+await ai.click('.radio-key[data-screen="settings"]'); await ai.locator('#aiSharePanel .toggle').click();
+await ai.click('#acctSignOut');
+ok(await until(ai, () => document.querySelector('#aiSharePanel').hidden), 'signed out → not shown');
+await signIn(ai, 'other_zoe'); await ai.waitForSelector('#acctSignedIn:not([hidden])');
+ok(await until(ai, () => !document.querySelector('#aiSharePanel').hidden && !document.querySelector('#aiShareMoney').checked), 'another account on the same phone starts with it off');
+await ai.click('#acctSignOut'); await signIn(ai, 'zoe'); await ai.waitForSelector('#acctSignedIn:not([hidden])');
+ok(await until(ai, () => document.querySelector('#aiShareMoney').checked), 'and yours is as you left it');
 
 console.log('\n▶ scanning a bill');
 await money(ai);

@@ -161,7 +161,8 @@ Track what you spend each month, in rupees.
   came in, spent, and what's left (or "Short by").
 - **Repeats:** choose every week, month or year when adding. Each entry adds itself on its day (missed ones are caught up), and
   one repeat on one date always gets the same id, so several devices never add it twice. Tap a repeat to change it, ✕ stops it.
-- **Hustl AI:** "spent 250 on lunch", "how much on food this month?", or **Scan a bill** in Money. Each card has Undo.
+- **Hustl AI:** "spent 250 on lunch" or **Scan a bill** in Money; each card has Undo. It sees totals and past entries (to answer
+  "how much on food this month?") only if the person turns on **Let Hustl AI see my Money** in Settings (off by default, per account).
 - Saved on the device first (works offline and signed out), synced to your account and other devices when signed in
   (`expenses`, `incomes`, `money_repeats` and `money_budget` in `supabase.sql`; only you can see yours). Included in Backup / Restore.
 

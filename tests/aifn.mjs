@@ -28,12 +28,16 @@ const add = r.tools[0].functionDeclarations[0].parametersJsonSchema.properties;
 ok(add.day && add.weekdays.items.enum.length === 7, 'tasks can be added for another day or chosen weekdays');
 ok(buildRequest([{ role: 'user', text: 'hi' }], { ...context, tasks: [{ id: 't9', text: 'Gym', daily: true, when: 'every Mon, Wed' }] }).systemInstruction.parts[0].text.includes('"when":"every Mon, Wed"'), 'and it knows which day each task is for');
 
-const withMoney = buildRequest([{ role: 'user', text: 'hi' }], { ...context, money: { budget: 20000, months: [{ month: '2026-11', spent: 1500.5, income: 30000, by_category: { food: 500.25, evil: 'x' } }],
+const withMoney = buildRequest([{ role: 'user', text: 'hi' }], { ...context, money_shared: true, money: { budget: 20000, months: [{ month: '2026-11', spent: 1500.5, income: 30000, by_category: { food: 500.25, evil: 'x' } }],
   recent: Array.from({ length: 80 }, (_, i) => ({ id: 'e' + i, day: '2026-11-05', amount: 10, category: 'food', note: 'n'.repeat(300) })), repeats: [{ note: 'Rent', kind: 'expense', amount: 8000, every: 'month', next: '2026-12-01' }], extra: 'x'.repeat(9999) } }).systemInstruction.parts[0].text;
 ok(withMoney.includes('"monthly_budget":20000') && withMoney.includes('"spent":1500.5') && withMoney.includes('"food":500.25') && withMoney.includes('"note":"Rent"'), 'it knows the month’s totals, budget and repeats');
 ok((withMoney.match(/"day":"2026-11-05"/g) || []).length === 30 && !withMoney.includes('n'.repeat(81)) && !withMoney.includes('xxxx'), 'kept small: 30 recent entries, short notes, nothing else');
-ok(!buildRequest([{ role: 'user', text: 'hi' }], context).systemInstruction.parts[0].text.includes('\nMoney:'), 'no money recorded → nothing about it is sent');
+ok(!buildRequest([{ role: 'user', text: 'hi' }], { ...context, money_shared: true, money: null }).systemInstruction.parts[0].text.includes('\nMoney:'), 'no money recorded → nothing about it is sent');
 ok(withMoney.includes('never offer to pay anything') && withMoney.includes('final total once'), 'told to record a bill’s total once, and never to pay');
+
+ok(!buildRequest([{ role: 'user', text: 'hi' }], { ...context, money: { budget: 666666, months: [] } }).systemInstruction.parts[0].text.includes('666666'), 'an older app that doesn’t ask: not passed on');
+const off = buildRequest([{ role: 'user', text: 'hi' }], { ...context, money_shared: false, money: { budget: 777777, months: [] } }).systemInstruction.parts[0].text;
+ok(off.includes('Money: not shared') && !off.includes('777777'), 'Money not shared → it is told so, and nothing is passed on even if an app sent it');
 
 console.log('\n▶ reading the answer');
 const resp = { candidates: [{ content: { role: 'model', parts: [

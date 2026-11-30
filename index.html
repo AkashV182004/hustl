@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.16.0">
+  <link rel="stylesheet" href="styles.css?v=2.17.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -411,7 +411,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/></svg>
             </button>
           </form>
-          <p class="note ai-privacy">Hustl AI uses Google Gemini: your messages, photos, lists and Money totals are sent to Google to answer. It can make mistakes, so check what it changes. <a class="linkish" href="privacy.html">Privacy</a> <button class="linkish" type="button" id="aiClear">Clear chat</button></p>
+          <p class="note ai-privacy">Hustl AI uses Google Gemini: your messages, photos, tasks and reminders are sent to Google to answer, and Money only if you allow it in Settings. It can make mistakes, so check what it changes. <a class="linkish" href="privacy.html">Privacy</a> <button class="linkish" type="button" id="aiClear">Clear chat</button></p>
         </div>
       </section>
 
@@ -582,6 +582,15 @@
             <input id="summaryTime" class="field summary-time" type="time" step="60" required>
           </div>
           <p class="note spaced" id="summaryNote"></p>
+        </div>
+
+        <div class="panel" id="aiSharePanel" hidden>
+          <h3>Hustl AI</h3>
+          <label class="toggle">
+            <input type="checkbox" id="aiShareMoney">
+            <span class="toggle-switch" aria-hidden="true"></span>
+            <span>Let Hustl AI see my Money <small>So it can answer “how much did I spend?”. Sends your totals, budget, repeats and latest 30 expenses to Google with each message. Adding expenses by chat works either way.</small></span>
+          </label>
         </div>
 
         <div class="panel" id="lockPanel">
@@ -925,16 +934,16 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.16.0"></script>
+  <script src="config.js?v=2.17.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.16.0" defer></script>
-  <script src="sync.js?v=2.16.0" defer></script>
-  <script src="chat.js?v=2.16.0" defer></script>
-  <script src="ai.js?v=2.16.0" defer></script>
-  <script src="money.js?v=2.16.0" defer></script>
-  <script src="account.js?v=2.16.0" defer></script>
-  <script src="summary.js?v=2.16.0" defer></script>
-  <script src="search.js?v=2.16.0" defer></script>
-  <script src="lock.js?v=2.16.0" defer></script>
+  <script src="app.js?v=2.17.0" defer></script>
+  <script src="sync.js?v=2.17.0" defer></script>
+  <script src="chat.js?v=2.17.0" defer></script>
+  <script src="ai.js?v=2.17.0" defer></script>
+  <script src="money.js?v=2.17.0" defer></script>
+  <script src="account.js?v=2.17.0" defer></script>
+  <script src="summary.js?v=2.17.0" defer></script>
+  <script src="search.js?v=2.17.0" defer></script>
+  <script src="lock.js?v=2.17.0" defer></script>
 </body>
 </html>

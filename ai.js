@@ -13,6 +13,7 @@
 
   let H = null, session = null;
   let log = [];      // [{ role: 'user' | 'model', text, photo?: dataURL, cards?: [{ ok, label }], error?, at }]
+  let shareMoney = false;   // may Hustl AI see Money? Off until this account allows it on this device
   let photo = null;  // the photo waiting to be sent: { data: base64 JPEG, thumb: small dataURL }
   let busy = false;
 
@@ -25,6 +26,7 @@
     camMenu: $('#aiCamMenu'), camLive: $('#aiCamLive'), camPick: $('#aiCamPick'),
     lens: $('#lensDlg'), lensVideo: $('#lensVideo'), lensShot: $('#lensShot'), lensMsg: $('#lensMsg'), lensClose: $('#lensClose'),
     lensFlip: $('#lensFlip'), lensLive: $('#lensLive'), lensAfter: $('#lensAfter'), lensGallery: $('#lensGallery'), lensSnap: $('#lensSnap'),
+    sharePanel: $('#aiSharePanel'), share: $('#aiShareMoney'),
     lensRetake: $('#lensRetake'), lensAsk: $('#lensAsk'), lensSearch: $('#lensSearch'),
   };
 
@@ -46,7 +48,7 @@
     const dayAgo = Date.now() - 864e5;
     const reminders = H.state.alarms.filter(a => !a.deleted && (!a.done_at || Date.parse(a.done_at) > dayAgo))
       .map(a => ({ id: a.id, text: a.text, due_at: localISO(new Date(a.due_at)), done: !!a.done_at }));
-    return { now: localISO(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders, money: moneyContext() };
+    return { now: localISO(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders, money: shareMoney ? moneyContext() : null, money_shared: shareMoney };
   }
   // Totals for this month and the two before, the budget, repeats and the latest entries.
   function moneyContext() {
@@ -405,6 +407,10 @@
     session = s || null;
     if (session && session.user.id === was) return;
     photo = null; showAttach();
+    shareMoney = false;
+    if (session) { const uid = session.user.id, on = (await H.store.get('aiMoney:' + uid, false)) === true; if (session && session.user.id === uid) shareMoney = on; }
+    els.sharePanel.hidden = !session;
+    els.share.checked = shareMoney;
     await load();
   }
   addEventListener('hustl:auth', e => { if (H) onAuth(e.detail.session); });
@@ -448,6 +454,12 @@
       const bill = billPick; billPick = false;
       await usePhoto(els.photoInput.files && els.photoInput.files[0]);
       if (bill && photo) sendBill();
+    });
+    els.share.addEventListener('change', async () => {
+      if (!session) return;
+      shareMoney = els.share.checked;
+      await H.store.set('aiMoney:' + session.user.id, shareMoney);
+      H.toast(shareMoney ? 'Hustl AI can now see your Money' : 'Hustl AI can’t see your Money any more');
     });
     els.attachRemove.addEventListener('click', () => { photo = null; showAttach(); });
     els.goSignIn.addEventListener('click', () => { H.showScreen('settings'); setTimeout(() => $('#accountPanel').scrollIntoView({ block: 'start' }), 50); });
