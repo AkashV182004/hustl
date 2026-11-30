@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.15.0">
+  <link rel="stylesheet" href="styles.css?v=2.16.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -317,6 +317,10 @@
               <p class="note">They need to follow you back before you can chat.</p>
               <ul class="person-list" id="waitingList"></ul>
             </section>
+            <section class="people" id="blockedSec" aria-labelledby="blockedTitle" hidden>
+              <h3 id="blockedTitle">Blocked</h3>
+              <ul class="person-list" id="blockedList"></ul>
+            </section>
             <div class="panel people-empty" id="peopleEmpty">
               <p class="hand big">No friends here yet 🎧</p>
               <p class="note">Tap <b>Add friend</b> and enter their User ID, or share yours above. You can chat once you follow each other.</p>
@@ -339,6 +343,14 @@
               <b id="convoName"></b>
               <span class="person-sub" id="convoSub"></span>
             </span>
+            <button class="icon-plain" type="button" id="convoMenuBtn" aria-label="More" aria-haspopup="menu" aria-expanded="false">
+              <svg class="ico-dots" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5.5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="18.5" r="1.7"/></svg>
+            </button>
+            <div class="convo-menu" id="convoMenu" role="menu" hidden>
+              <button type="button" role="menuitem" id="convoUnfollow">Unfollow</button>
+              <button type="button" role="menuitem" id="convoBlock">🚫 Block</button>
+              <button type="button" role="menuitem" id="convoReport">⚑ Report</button>
+            </div>
           </header>
           <ol class="note-list" id="noteList" aria-live="polite"></ol>
           <p class="convo-locked" id="convoLocked" hidden>Follow each other to start chatting.</p>
@@ -399,7 +411,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/></svg>
             </button>
           </form>
-          <p class="note ai-privacy">Hustl AI uses Google Gemini: your messages, photos, lists and Money totals are sent to Google to answer. It can make mistakes, so check what it changes. <button class="linkish" type="button" id="aiClear">Clear chat</button></p>
+          <p class="note ai-privacy">Hustl AI uses Google Gemini: your messages, photos, lists and Money totals are sent to Google to answer. It can make mistakes, so check what it changes. <a class="linkish" href="privacy.html">Privacy</a> <button class="linkish" type="button" id="aiClear">Clear chat</button></p>
         </div>
       </section>
 
@@ -508,6 +520,7 @@
               <button class="btn ghost" type="button" id="acctCreate">Create account</button>
             </div>
             <button class="linkish" type="button" id="acctForgot">Forgot password?</button>
+            <p class="note privacy-line">See <a href="privacy.html">what Hustl stores and who can see it</a>.</p>
           </form>
           <div id="acctSignedIn" hidden>
             <p class="note">Signed in as <b id="acctEmailShow"></b></p>
@@ -601,6 +614,12 @@
           <h3>Install</h3>
           <p class="note" id="installNote">Add Hustl to your home screen or desktop to use it like an app, even offline.</p>
           <button class="btn" id="installBtn2" hidden>Install app</button>
+        </div>
+
+        <div class="panel">
+          <h3>Privacy</h3>
+          <p class="note">What Hustl stores, where it goes, who can see it, and how to delete it.</p>
+          <a class="btn ghost" href="privacy.html" id="privacyLink">Read the privacy page</a>
         </div>
 
         <p class="colophon">Hustl · pressed with care · v<span id="appVersion"></span></p>
@@ -859,6 +878,31 @@
     </form>
   </dialog>
 
+  <!-- Report someone -->
+  <dialog class="dlg" id="reportDlg" aria-labelledby="reportTitle">
+    <form id="reportForm" novalidate>
+      <h3 id="reportTitle">Report <span id="reportWho"></span></h3>
+      <fieldset class="reasons">
+        <legend class="sr-only">What’s wrong?</legend>
+        <label><input type="radio" name="reason" value="spam"> <span>Spam or scam</span></label>
+        <label><input type="radio" name="reason" value="harassment"> <span>Bullying or harassment</span></label>
+        <label><input type="radio" name="reason" value="inappropriate"> <span>Inappropriate messages or photos</span></label>
+        <label><input type="radio" name="reason" value="impersonation"> <span>Pretending to be someone else</span></label>
+        <label><input type="radio" name="reason" value="other"> <span>Something else</span></label>
+      </fieldset>
+      <label class="field-label" for="reportDetails">Anything to add? (optional)</label>
+      <textarea id="reportDetails" class="field edit-text" rows="2" maxlength="500"></textarea>
+      <label class="sure"><input type="checkbox" id="reportInclude" checked> <span>Include our recent messages</span></label>
+      <label class="sure"><input type="checkbox" id="reportBlock" checked> <span>Also block them</span></label>
+      <p class="note">Only the person who runs Hustl sees this. The person you report isn’t told. In danger? Contact your local emergency services.</p>
+      <p class="dlg-msg" id="reportMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" data-close>Cancel</button>
+        <button class="btn danger" type="submit">Send report</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Confirm -->
   <dialog class="dlg" id="confirmDlg" aria-labelledby="confirmText">
     <p id="confirmText"></p>
@@ -881,16 +925,16 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.15.0"></script>
+  <script src="config.js?v=2.16.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.15.0" defer></script>
-  <script src="sync.js?v=2.15.0" defer></script>
-  <script src="chat.js?v=2.15.0" defer></script>
-  <script src="ai.js?v=2.15.0" defer></script>
-  <script src="money.js?v=2.15.0" defer></script>
-  <script src="account.js?v=2.15.0" defer></script>
-  <script src="summary.js?v=2.15.0" defer></script>
-  <script src="search.js?v=2.15.0" defer></script>
-  <script src="lock.js?v=2.15.0" defer></script>
+  <script src="app.js?v=2.16.0" defer></script>
+  <script src="sync.js?v=2.16.0" defer></script>
+  <script src="chat.js?v=2.16.0" defer></script>
+  <script src="ai.js?v=2.16.0" defer></script>
+  <script src="money.js?v=2.16.0" defer></script>
+  <script src="account.js?v=2.16.0" defer></script>
+  <script src="summary.js?v=2.16.0" defer></script>
+  <script src="search.js?v=2.16.0" defer></script>
+  <script src="lock.js?v=2.16.0" defer></script>
 </body>
 </html>

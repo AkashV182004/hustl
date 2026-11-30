@@ -217,7 +217,7 @@ fake.noMoney2 = true;
 const { page: old } = await device('old-db');
 await signIn(old, 'oldie'); await old.waitForSelector('#acctSignedIn:not([hidden])');
 await old.evaluate(async () => { await window.Hustl.addIncome({ amount: 10, category: 'gift' }); await window.Hustl.addRepeat({ kind: 'expense', amount: 7, category: 'fun', note: 'Old repeat', every: 'week', starts_on: window.Hustl.dayKey() }); });
-ok(await until(old, () => document.querySelector('#onair').dataset.state === 'synced') && [...db.expenses.values()].some(e => e.note === 'Old repeat'), 'a database without the update: works on the phone, and the rest still syncs');
+ok(await until(old, () => window.Hustl.state.expenses.some(e => e.note === 'Old repeat' && e.synced)) && await until(old, () => document.querySelector('#onair').dataset.state === 'synced') && [...db.expenses.values()].some(e => e.note === 'Old repeat'), 'a database without the update: works on the phone, and the rest still syncs');
 fake.noMoney2 = false;
 
 ok(errors.length === 0, 'no console errors' + (errors.length ? ': ' + errors.join(' | ') : ''));

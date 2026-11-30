@@ -1339,3 +1339,24 @@ select.field { appearance: auto; }
 
 .ai-undo { margin-left: 10px; min-height: 32px; padding: 2px 12px; border: 1px solid currentColor; border-radius: 999px; background: none; color: inherit; font: inherit; font-size: .88rem; font-weight: 700; }
 .ai-undo:disabled { opacity: .5; border-color: transparent; }
+
+/* ---------- Chat safety, privacy ---------- */
+.convo-head { position: relative; }
+.convo-head #convoMenuBtn { margin-left: auto; flex: none; }
+.ico-dots { fill: currentColor !important; stroke: none !important; }
+.convo-menu { position: absolute; right: 10px; top: calc(100% + 4px); z-index: 8; min-width: 190px; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--card); border: 1px solid var(--border-strong); border-radius: 16px; box-shadow: var(--shadow-2); }
+.convo-menu[hidden] { display: none; }
+.convo-menu button { min-height: 50px; padding: 10px 18px; border: 0; background: none; color: var(--text); font: inherit; font-weight: 600; text-align: left; }
+.convo-menu button + button { border-top: 1px solid var(--border); }
+.convo-menu button[hidden] { display: none; }
+.convo-menu button:hover, .convo-menu button:focus-visible { background: var(--accent-soft); }
+.reasons { border: 0; margin: 0 0 6px; padding: 0; }
+.reasons label { display: flex; align-items: center; gap: 10px; min-height: 42px; }
+.reasons input { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
+#blockedList .person { display: flex; align-items: center; padding: 8px 12px; gap: 12px; }
+#blockedList .person-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#blockedList .btn { flex: none; width: auto; }
+.privacy-line { margin: 10px 0 0; }
+.privacy-line a { color: var(--accent); font-weight: 600; }
+a.btn { text-decoration: none; }

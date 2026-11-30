@@ -265,6 +265,57 @@ ok(Number((await as(U1, 'select amount from public.incomes')).rows[0].amount) ==
 for (const [a, c] of [[0, 'salary'], [-1, 'salary'], [10000000, 'salary'], [5, 'lottery']]) ok(!!(await inc(U1, '44444444-4444-4444-8444-444444444446', U1, a, c, '2026-11-28T10:00:00Z')).error, `refuses income ${a} / ${c}`);
 for (const [k, e, a] of [['loan', 'month', 5], ['expense', 'hour', 5], ['expense', 'month', 0]]) ok(!!(await rep(U1, '33333333-4444-4444-8444-444444444446', U1, k, e, a, '2026-11-28T10:00:00Z')).error, `refuses a repeat ${k} / ${e} / ${a}`);
 
+console.log('\n▶ blocking and reporting');
+for (const u of ['ann', 'ben', 'cat']) await as(null, `select public.register_user('${u}', 'some-pass-1')`);
+const id = async u => (await db.query(`select id from auth.users where email = '${u}@hustl.invalid'`)).rows[0].id;
+const [AN, BE, CA] = [await id('ann'), await id('ben'), await id('cat')];
+const fol = (a, b) => as(a, `insert into public.follows (follower_id, followee_id) values ('${a}', '${b}')`);
+const say = (a, b, t) => as(a, `insert into public.messages (sender_id, recipient_id, body) values ('${a}', '${b}', '${t}')`);
+const look = async (a, b) => { const h = (await db.query(`select handle from public.profiles where id = '${b}'`)).rows[0].handle; return (await as(a, `select * from public.lookup_profile('${h}')`)).rows.length; };
+await fol(AN, BE); await fol(BE, AN); await fol(BE, CA); await fol(CA, BE); await fol(AN, CA); await fol(CA, AN);
+await say(AN, BE, 'hello'); await say(BE, AN, 'something nasty'); await say(BE, CA, 'private to cat');
+const count = async q => Number((await db.query(q)).rows[0].n);
+const report = async (a, b, reason = 'harassment', details = 'he was rude', inc = true) => { const r = await as(a, `select public.report_user($1, $2, $3, $4) as r`, [b, reason, details, inc]); return r.error ? { error: r.error } : r.rows[0].r; };
+ok((await report(AN, BE)).ok, 'you can report someone you chat with');
+let rp = (await db.query(`select * from public.reports where reporter_id = '${AN}'`)).rows[0];
+ok(rp.messages.length === 2 && rp.messages[0].from === 'reporter' && rp.messages[1].from === 'reported' && rp.messages[1].text === 'something nasty' && rp.status === 'new', 'with the real recent messages between the two of you, in order');
+ok(!JSON.stringify(rp.messages).includes('private to cat'), 'and nobody else’s');
+ok((await report(AN, BE)).error === 'already', 'one report per person per day');
+ok((await report(CA, BE, 'spam', 'x'.repeat(900), false)).ok && (await db.query(`select messages, details from public.reports where reporter_id = '${CA}'`)).rows[0].messages.length === 0, 'without messages if you choose');
+ok(!!(await report(AN, AN)).error && !!(await report(AN, CA, 'boring')).error && !!(await report(null, BE)).error, 'not yourself, not an unknown reason, not signed out');
+ok(!!(await report(U3, AN)).error, 'nor a stranger you have nothing to do with');
+for (const u of [null, AN, BE]) ok(!!(await as(u, 'select * from public.reports')).error && !!(await as(u, 'select * from public.blocks')).error, `${u ? 'people' : 'visitors'} can’t read reports or blocks`);
+ok(!!(await as(BE, `insert into public.blocks values ('${AN}', '${BE}')`)).error && !!(await as(BE, `select public.is_blocked('${AN}', '${BE}')`)).error, 'or write them, or check who blocked whom');
+
+ok(!(await as(AN, `select public.block_user('${BE}')`)).error, 'you can block someone');
+ok(await count(`select count(*) n from public.follows where '${AN}' in (follower_id, followee_id) and '${BE}' in (follower_id, followee_id)`) === 0, 'it ends the follow both ways');
+ok((await say(BE, AN, 'again')).error && (await say(AN, BE, 'again')).error, 'neither can message the other');
+ok((await as(BE, `select * from public.messages where '${AN}' in (sender_id, recipient_id)`)).rows.length === 0 && (await as(AN, `select * from public.messages where '${BE}' in (sender_id, recipient_id)`)).rows.length === 0, 'and the old chat is gone for both');
+ok(/cannot follow/.test((await fol(BE, AN)).error) && /cannot follow/.test((await fol(AN, BE)).error), 'no new follow either way');
+ok(await look(BE, AN) === 0 && await look(AN, BE) === 1 && await look(CA, AN) === 1, 'the blocked person can’t find the blocker; others still can');
+ok((await as(BE, `select * from public.profiles where id = '${AN}'`)).rows.length === 0, 'or see their profile');
+await db.exec(`alter table public.follows disable trigger follows_limit; insert into public.follows values ('${AN}', '${BE}'), ('${BE}', '${AN}'); alter table public.follows enable trigger follows_limit`);
+ok((await say(BE, AN, 'sneaky')).error && (await as(BE, `select * from public.messages where recipient_id = '${BE}'`)).rows.every(m => m.sender_id !== AN), 'even if a follow existed, a block still stops the chat');
+await db.exec(`delete from public.follows where follower_id in ('${AN}', '${BE}') and followee_id in ('${AN}', '${BE}')`);
+ok((await say(BE, CA, 'fine')).error === undefined && (await say(CA, AN, 'fine')).error === undefined, 'other chats are untouched');
+ok((await as(AN, 'select * from public.my_blocks()')).rows.map(r => r.id).join() === BE && (await as(BE, 'select * from public.my_blocks()')).rows.length === 0, 'you see who you blocked; they don’t see it');
+await as(BE, `select public.unblock_user('${BE}')`); await as(BE, `select public.unblock_user('${AN}')`);
+ok((await as(AN, 'select * from public.my_blocks()')).rows.length === 1, 'the blocked person can’t undo it');
+ok(!(await as(AN, `select public.block_user('${BE}')`)).error && (await as(AN, 'select * from public.my_blocks()')).rows.length === 1, 'blocking twice is fine');
+ok(!!(await as(AN, `select public.block_user('${AN}')`)).error && !!(await as(AN, `select public.block_user(gen_random_uuid())`)).error && !!(await as(AN, `select public.block_user(null)`)).error && !!(await as(null, `select public.block_user('${BE}')`)).error, 'not yourself, not nobody, not signed out');
+await as(AN, `select public.unblock_user('${BE}')`);
+ok(await look(BE, AN) === 1 && !(await fol(BE, AN)).error && (await say(BE, AN, 'x')).error, 'after unblocking you can follow each other again, but nothing comes back by itself');
+await db.exec(`update public.reports set created_at = now() - interval '2 days'`);
+ok((await report(AN, BE, 'spam', '', true)).ok, 'a new report is possible the next day');
+for (let i = 0; i < 12; i++) await db.exec(`insert into auth.users (id, email) values ('abababab-0000-4000-8000-${String(i).padStart(12, '0')}', 'rpt${i}@x.test')`);
+let sentN = 0, last;
+for (let i = 0; i < 12; i++) { const t = `abababab-0000-4000-8000-${String(i).padStart(12, '0')}`; await fol(AN, t); last = await report(AN, t, 'spam', '', false); if (last.ok) sentN++; }
+ok(sentN === 9 && last.error === 'too_many', 'at most 10 reports a day');
+await as(AN, `select public.block_user('${CA}')`);
+await db.exec(`delete from auth.users where id = '${AN}'`);
+ok(await count(`select count(*) n from public.blocks where '${AN}' in (blocker_id, blocked_id)`) === 0 && await count(`select count(*) n from public.reports where '${AN}' in (reporter_id, reported_id)`) === 0, 'deleting the account removes its blocks and reports');
+await db.exec(`delete from auth.users where id in ('${BE}', '${CA}') or email like 'rpt%@x.test'`);
+
 console.log('\n▶ account: recovery code, password, deleting');
 await as(null, `select public.register_user('zoe', 'first-pass-1')`);
 const Z = (await db.query(`select id from auth.users where email = 'zoe@hustl.invalid'`)).rows[0].id;

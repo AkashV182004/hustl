@@ -20,6 +20,7 @@
   let H = null, sb = null, session = null;
   let me = null;        // { id, handle, display_name }
   let people = [];      // [{ id, handle, display_name, iFollow, followsMe }]
+  let blocked = null;   // people I blocked: [{ id, handle, display_name }]; null = this database can't block yet
   let msgs = [];        // every message we know about, oldest first; mine carry status 'pending' | 'failed' until sent
   let openId = null;    // the conversation on screen
   let live = null;      // Realtime channel
@@ -34,6 +35,9 @@
     friends: $('#friendsList'), requests: $('#requestsList'), waiting: $('#waitingList'),
     profileBox: $('#profileBox'), nameForm: $('#nameForm'), nameInput: $('#displayName'),
     dlg: $('#addFriendDlg'), form: $('#addFriendForm'), friendId: $('#friendId'), msg: $('#addFriendMsg'), go: $('#addFriendGo'),
+    menuBtn: $('#convoMenuBtn'), menu: $('#convoMenu'), mUnfollow: $('#convoUnfollow'), mBlock: $('#convoBlock'), mReport: $('#convoReport'),
+    blockedSec: $('#blockedSec'), blockedList: $('#blockedList'), blockedTitle: $('#blockedTitle'),
+    report: $('#reportDlg'), reportForm: $('#reportForm'), reportWho: $('#reportWho'), reportDetails: $('#reportDetails'), reportInclude: $('#reportInclude'), reportBlock: $('#reportBlock'), reportMsg: $('#reportMsg'),
     confirm: $('#confirmDlg'), confirmText: $('#confirmText'), confirmOk: $('#confirmOk'),
     convo: $('#convo'), back: $('#convoBack'), cAvatar: $('#convoAvatar'), cName: $('#convoName'), cSub: $('#convoSub'),
     notes: $('#noteList'), locked: $('#convoLocked'), composer: $('#composer'), text: $('#composerText'), send: $('#composerSend'),
@@ -100,6 +104,9 @@
       }
       people = [...map.values()].filter(p => p.handle)
         .sort((a, b) => a.display_name.localeCompare(b.display_name, undefined, { sensitivity: 'base' }));
+
+      const { data: bl, error: be } = await sb.rpc('my_blocks');
+      blocked = be ? null : (bl || []);
 
       // Recent messages. The server only returns conversations that are still mutual.
       const since = new Date(Date.now() - TTL_MS).toISOString();
@@ -538,6 +545,22 @@
     els.friendsSec.hidden = !friends.length;
     els.requestsSec.hidden = !requests.length;
     els.waitingSec.hidden = !waiting.length;
+    els.blockedSec.hidden = !(blocked && blocked.length);
+    if (blocked) {
+      els.blockedTitle.textContent = `Blocked (${blocked.length})`;
+      els.blockedList.replaceChildren(...blocked.map(p => {
+        const li = document.createElement('li'); li.className = 'person'; li.dataset.id = p.id;
+        const main = document.createElement('span'); main.className = 'person-main';
+        const name = document.createElement('b'); name.textContent = p.display_name;
+        const sub = document.createElement('span'); sub.className = 'person-sub'; sub.textContent = p.handle;
+        main.append(name, sub);
+        const b = document.createElement('button'); b.className = 'btn ghost small'; b.type = 'button'; b.textContent = 'Unblock';
+        b.setAttribute('aria-label', 'Unblock ' + p.display_name);
+        b.addEventListener('click', () => unblock(p));
+        li.append(avatarEl(p), main, b);
+        return li;
+      }));
+    }
     els.empty.hidden = people.length > 0;
     const c = counts();
     els.counts.textContent = `Following ${c.following}/${LIMIT} · Followers ${c.followers}/${LIMIT}`;
@@ -570,6 +593,7 @@
   function closeConvo(fromHistory) {
     if (!openId) return;
     openId = null;
+    menu(false);
     els.convo.hidden = true;
     document.body.classList.remove('convo-open');
     if (!fromHistory && history.state && history.state.convo) history.back();
@@ -663,7 +687,8 @@
     const { error } = await sb.from('follows').insert({ follower_id: me.id, followee_id: target.id });
     if (error && error.code !== '23505') {   // 23505 = already following
       const m = error.message || '';
-      say(/follower limit/.test(m) ? `${target.display_name} already has ${LIMIT} followers, the most allowed, so they can't take new ones.`
+      if (/cannot follow/.test(m)) say(blocked && blocked.some(b => b.id === target.id) ? `You blocked ${target.display_name}. Unblock them first (at the bottom of Chats).` : `You can't follow ${target.display_name}.`);
+      else say(/follower limit/.test(m) ? `${target.display_name} already has ${LIMIT} followers, the most allowed, so they can't take new ones.`
         : /follow limit/.test(m) ? FULL_MSG : generic);
       return false;
     }
@@ -682,6 +707,66 @@
     if (error) return H.toast(generic);
     H.toast(`Unfollowed ${p.display_name}`);
     await refresh();
+  }
+
+  /* ---------------- Blocking and reporting ---------------- */
+  function menu(open) {
+    els.menu.hidden = !open;
+    els.menuBtn.setAttribute('aria-expanded', String(!!open));
+    if (!open) return;
+    const p = personById(openId);
+    els.mUnfollow.hidden = !(p && p.iFollow);
+    els.mBlock.hidden = els.mReport.hidden = !blocked;
+  }
+  async function doBlock(p) {
+    const { error } = await sb.rpc('block_user', { p_id: p.id });
+    if (error) { console.warn('[hustl] block:', error.message); H.toast(/block limit/.test(error.message || '') ? 'You’ve blocked the most people allowed (500).' : generic); return false; }
+    // gone from this device at once, not only after the refresh
+    people = people.filter(x => x.id !== p.id);
+    msgs = msgs.filter(m => otherOf(m) !== p.id);
+    if (openId === p.id) closeConvo();
+    await saveCache();
+    await refresh();
+    return true;
+  }
+  async function block(p) {
+    if (!navigator.onLine) return H.toast(OFFLINE);
+    const yes = await confirmBox(`Block ${p.display_name}? They can’t find, follow or message you, and this chat disappears for both of you. They aren’t told.`, 'Block');
+    if (yes && await doBlock(p)) H.toast(`${p.display_name} is blocked`);
+  }
+  async function unblock(p) {
+    if (!navigator.onLine) return H.toast(OFFLINE);
+    const { error } = await sb.rpc('unblock_user', { p_id: p.id });
+    if (error) return H.toast(generic);
+    H.toast(`${p.display_name} is unblocked. To chat, follow each other again.`);
+    await refresh();
+  }
+  let reporting = null;
+  function openReport(p) {
+    if (!navigator.onLine) return H.toast(OFFLINE);
+    reporting = p;
+    els.reportForm.reset();
+    els.reportMsg.textContent = '';
+    els.reportWho.textContent = p.display_name;
+    els.report.showModal();
+  }
+  async function sendReport() {
+    const p = reporting, reason = els.reportForm.elements.reason.value;
+    if (!reason) { els.reportMsg.textContent = 'Choose what’s wrong.'; return; }
+    if (!navigator.onLine) { els.reportMsg.textContent = OFFLINE; return; }
+    const alsoBlock = els.reportBlock.checked, btn = els.reportForm.querySelector('[type="submit"]');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const { data, error } = await sb.rpc('report_user', { p_id: p.id, p_reason: reason, p_details: els.reportDetails.value, p_include: els.reportInclude.checked });
+      if (error) { els.reportMsg.textContent = generic; return; }
+      if (data && data.ok === false && data.error !== 'already') { els.reportMsg.textContent = 'You’ve sent the most reports allowed for today. Please try again tomorrow.'; return; }
+      els.report.close();
+      const was = data && data.error === 'already';
+      const done = alsoBlock && personById(p.id) ? await doBlock(p) : false;
+      H.toast((was ? `You already reported ${p.display_name} today.` : 'Report sent. Thank you.') + (done ? ` ${p.display_name} is blocked.` : ''), { duration: 6000 });
+    } catch { els.reportMsg.textContent = generic; }
+    finally { btn.disabled = false; }
   }
 
   function setMsg(text, good = false) { els.msg.textContent = text; els.msg.classList.toggle('good', good); }
@@ -741,7 +826,7 @@
     sb = window.HustlSync && window.HustlSync.client;
     if (session && session.user.id === was) return;
     stopLive();
-    me = null; people = []; msgs = [];
+    me = null; people = []; msgs = []; blocked = null; menu(false);
     signed.clear(); loaded.clear();
     if (session) { await loadCache(); render(); refresh(); }
     else render();
@@ -785,9 +870,14 @@
         e.preventDefault(); els.composer.requestSubmit();
       }
     });
+    els.menuBtn.addEventListener('click', e => { e.stopPropagation(); menu(els.menu.hidden); });
+    document.addEventListener('click', e => { if (!els.menu.hidden && !els.menu.contains(e.target)) menu(false); });
+    const onMenu = (btn, act) => btn.addEventListener('click', () => { const p = personById(openId); menu(false); if (p) act(p); });
+    onMenu(els.mUnfollow, unfollow); onMenu(els.mBlock, block); onMenu(els.mReport, openReport);
+    els.reportForm.addEventListener('submit', e => { e.preventDefault(); sendReport(); });
     els.back.addEventListener('click', () => closeConvo());
     addEventListener('popstate', () => { if (openId && !(history.state && history.state.convo)) closeConvo(true); });
-    addEventListener('keydown', e => { if (e.key === 'Escape' && openId && !document.querySelector('dialog[open]')) closeConvo(); });
+    addEventListener('keydown', e => { if (e.key === 'Escape' && !els.menu.hidden) { menu(false); els.menuBtn.focus(); return; } if (e.key === 'Escape' && openId && !document.querySelector('dialog[open]')) closeConvo(); });
 
     H.on((type, detail) => {
       if (type === 'screen') { if (openId) closeConvo(true); if (detail === 'chats') refresh(); }

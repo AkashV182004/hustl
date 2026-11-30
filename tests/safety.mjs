@@ -1,0 +1,152 @@
+// Chat safety and the privacy page, on phones: block, unblock, report, what the other person sees, an old database,
+// and the privacy page (links to it, small screens, dark mode, offline through the service worker).
+// The database rules themselves are checked in tests/sql.mjs.  Run: node tests/safety.mjs
+import { chromium, devices } from 'playwright';
+import path from 'node:path';
+import { startServer, checker, device as makeDevice, signIn, shots } from './harness.mjs';
+import { createFakeServer } from './fake-server.mjs';
+
+const { server, base } = await startServer();
+const fake = createFakeServer();
+const { ok, state } = checker();
+const browser = await chromium.launch();
+const errors = [];
+const { defaultBrowserType, ...pixel } = devices['Pixel 7'];
+const device = (name, opts = {}) => makeDevice(browser, { name, base, fake, errors, ...pixel, ...opts });
+const until = (page, fn, arg, ms = 8000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+const toast = (page, t) => until(page, x => [...document.querySelectorAll('.toast')].some(e => e.textContent.includes(x)), t);
+const fits = (page, sel) => page.evaluate(s => { const r = document.querySelector(s).getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth + 1; }, sel);
+const id = u => fake.db.users.get(u + '@hustl.invalid').id;
+const chats = page => page.click('.radio-key[data-screen="chats"]');
+const refresh = page => page.evaluate(() => window.HustlChat.refresh());
+
+const { page: A } = await device('ann', { colorScheme: 'light' });
+const { page: B } = await device('ben', { colorScheme: 'dark' });
+await signIn(A, 'ann'); await A.waitForSelector('#acctSignedIn:not([hidden])');
+await signIn(B, 'ben'); await B.waitForSelector('#acctSignedIn:not([hidden])');
+const ann = id('ann'), ben = id('ben'), cat = fake.addPerson();
+fake.db.profiles.get(cat).display_name = 'Cat';
+fake.db.follows.push({ follower_id: ann, followee_id: ben }, { follower_id: ben, followee_id: ann }, { follower_id: ann, followee_id: cat }, { follower_id: cat, followee_id: ann });
+await chats(A); await chats(B); await refresh(A); await refresh(B);
+const open = async (page, name) => { await page.locator('#friendsList .person-open', { hasText: name }).click(); await page.waitForTimeout(250); };
+const send = async (page, t) => { await page.fill('#composerText', t); await page.click('#composerSend'); await page.waitForTimeout(250); };
+await until(A, () => document.querySelectorAll('#friendsList .person').length === 2);
+
+console.log('\n▶ the menu in a chat');
+await open(A, 'ben'); await send(A, 'hi ben');
+await open(B, 'ann'); await send(B, 'something nasty');
+await until(A, () => document.querySelector('#noteList').textContent.includes('nasty'));
+const btn = await A.locator('#convoMenuBtn').boundingBox();
+ok(btn.width >= 40 && btn.height >= 40 && await fits(A, '#convoMenuBtn'), 'a ⋮ button at the top of the chat');
+await A.click('#convoMenuBtn');
+ok((await A.locator('#convoMenu button').allTextContents()).join('|') === 'Unfollow|🚫 Block|⚑ Report' && await fits(A, '#convoMenu'), 'with Unfollow, Block and Report');
+await A.screenshot({ path: path.join(shots, 'phone-android-chat-menu.png') });
+await A.click('#noteList', { position: { x: 20, y: 200 } });
+ok(await A.locator('#convoMenu').isHidden(), 'tapping elsewhere closes it');
+
+console.log('\n▶ reporting');
+await A.click('#convoMenuBtn'); await A.click('#convoReport');
+ok(await A.locator('#reportDlg').isVisible() && await A.locator('#reportWho').textContent() === 'ben' && await fits(A, '#reportDlg'), 'Report asks what’s wrong, and fits the phone screen');
+ok(await A.isChecked('#reportInclude') && await A.isChecked('#reportBlock'), 'including recent messages and blocking are ticked, and can be unticked');
+await A.screenshot({ path: path.join(shots, 'phone-android-report.png') });
+await A.click('#reportForm [type=submit]');
+ok(await A.locator('#reportMsg').textContent() === 'Choose what’s wrong.' && fake.db.reports.length === 0, 'it needs a reason');
+await A.locator('#reportForm label', { hasText: 'Bullying' }).click();
+await A.fill('#reportDetails', '<b>he was rude</b>');
+await A.uncheck('#reportBlock'); await A.click('#reportForm [type=submit]');
+ok(await toast(A, 'Report sent. Thank you.') && JSON.stringify(fake.db.reports) === JSON.stringify([{ reporter: ann, reported: ben, reason: 'harassment', details: '<b>he was rude</b>', include: true }]), 'sent, with the details');
+ok(await A.locator('#convo').isVisible() && fake.db.blocks.length === 0, 'without blocking if unticked');
+ok(!(await B.evaluate(() => document.body.textContent.includes('report') && [...document.querySelectorAll('.toast')].some(t => /report/i.test(t.textContent)))), 'the other person isn’t told');
+await A.click('#convoMenuBtn'); await A.click('#convoReport'); await A.locator('#reportForm label', { hasText: 'Spam' }).click(); await A.uncheck('#reportBlock'); await A.click('#reportForm [type=submit]');
+ok(await toast(A, 'already reported ben today') && fake.db.reports.length === 1, 'a second one the same day says so');
+fake.reportsFull = true; fake.db.reports.length = 0;
+await A.click('#convoMenuBtn'); await A.click('#convoReport'); await A.locator('#reportForm label', { hasText: 'Spam' }).click(); await A.click('#reportForm [type=submit]');
+ok(await until(A, () => document.querySelector('#reportMsg').textContent.includes('most reports allowed')) && fake.db.blocks.length === 0, 'too many in a day → a clear message');
+fake.reportsFull = false;
+await A.locator('#reportDlg [data-close]').click(); await A.waitForTimeout(250);
+
+console.log('\n▶ blocking');
+await A.click('#convoMenuBtn'); await A.click('#convoBlock');
+ok((await A.locator('#confirmText').textContent()).includes('They aren’t told') && await fits(A, '#confirmDlg'), 'Block explains what happens first');
+await A.locator('#confirmDlg [data-close]').click(); await A.waitForTimeout(250);
+ok(fake.db.blocks.length === 0 && await A.locator('#convo').isVisible(), 'Cancel changes nothing');
+await A.click('#convoMenuBtn'); await A.click('#convoBlock'); await A.click('#confirmOk');
+ok(await toast(A, 'ben is blocked') && await until(A, () => document.querySelector('#convo').hidden), 'then they’re blocked and the chat closes');
+ok(!(await A.locator('#friendsList').textContent()).includes('ben') && (await A.locator('#friendsList').textContent()).includes('Cat'), 'gone from your friends; others stay');
+ok(await A.locator('#blockedSec').isVisible() && await A.locator('#blockedTitle').textContent() === 'Blocked (1)' && (await A.locator('#blockedList').textContent()).includes('ben'), 'and listed under Blocked');
+ok(await A.evaluate(() => { const n = document.querySelector('#blockedList .person-main').getBoundingClientRect(), b = document.querySelector('#blockedList .btn').getBoundingClientRect(), a = document.querySelector('#blockedList .avatar').getBoundingClientRect(); return a.right <= n.left && n.right <= b.left && b.right <= innerWidth; }), '(name and Unblock side by side)');
+await A.locator('#blockedSec').scrollIntoViewIfNeeded(); await A.waitForTimeout(4200);
+await A.screenshot({ path: path.join(shots, 'phone-android-blocked.png') });
+ok(!(await A.evaluate(() => window.HustlChat.messages.some(m => (m.body || '').includes('nasty')))) && !(await A.evaluate(async () => JSON.stringify(await window.Hustl.store.get('social', {})))).includes('nasty'), 'their messages are gone from this phone');
+await A.click('#searchBtn'); await A.fill('#searchInput', 'nasty'); await A.waitForTimeout(250);
+ok((await A.locator('#searchOut').textContent()).includes('Nothing found'), 'and from search');
+await A.click('#searchClose');
+
+console.log('\n▶ what the blocked person sees');
+if (await B.locator('#convo').isVisible()) await send(B, 'are you there');
+await refresh(B);
+ok(await until(B, () => document.querySelector('#convo').hidden) && await B.locator('#friendsSec').isHidden(), 'the chat is gone, like an unfollow');
+ok(!fake.db.messages.some(m => m.body === 'are you there'), 'nothing they send gets through');
+await B.click('#addFriendBtn'); await B.fill('#friendId', fake.db.profiles.get(ann).handle); await B.click('#addFriendGo');
+ok(await until(B, () => document.querySelector('#addFriendMsg').textContent.startsWith('No one has that User ID')), 'looking you up finds no one');
+await B.evaluate(a => window.HustlSync.client.from('follows').insert({ follower_id: window.HustlChat.me.id, followee_id: a }).then(r => { window.__f = r; }), ann);
+ok(await until(B, () => window.__f && window.__f.error) && !fake.db.follows.some(f => f.followee_id === ann && f.follower_id === ben), 'and they can’t follow you another way');
+await B.locator('#addFriendDlg [data-close]').click();
+ok(await B.locator('#blockedSec').isHidden(), 'they don’t see that they’re blocked');
+
+console.log('\n▶ unblocking');
+await A.click('#addFriendBtn'); await A.fill('#friendId', fake.db.profiles.get(ben).handle); await A.click('#addFriendGo');
+ok(await until(A, () => document.querySelector('#addFriendMsg').textContent.includes('Unblock them first')), 'following someone you blocked says to unblock first');
+await A.locator('#addFriendDlg [data-close]').click(); await A.waitForTimeout(250);
+await A.locator('#blockedList').getByRole('button', { name: 'Unblock ben' }).click();
+ok(await toast(A, 'ben is unblocked') && await until(A, () => document.querySelector('#blockedSec').hidden) && !fake.db.blocks.length, 'Unblock removes it');
+ok(!(await A.locator('#friendsList').textContent()).includes('ben'), 'and nothing comes back by itself');
+fake.db.follows.push({ follower_id: ben, followee_id: ann });
+await refresh(A);
+await A.locator('#requestsList .person-open', { hasText: 'ben' }).click(); await A.waitForTimeout(250);
+await A.click('#convoMenuBtn');
+ok(await A.locator('#convoUnfollow').isHidden() && await A.locator('#convoBlock').isVisible(), 'someone who only follows you can be blocked too');
+await A.click('#convoReport'); await A.locator('#reportForm label', { hasText: 'Pretending' }).click(); await A.click('#reportForm [type=submit]');
+ok(await toast(A, 'Report sent. Thank you. ben is blocked.') && fake.db.blocks.length === 1 && !fake.db.follows.some(f => f.follower_id === ben), 'Report with "Also block" does both');
+
+console.log('\n▶ offline and an older database');
+await A.context().setOffline(true);
+await open(A, 'Cat'); await A.click('#convoMenuBtn'); await A.click('#convoBlock');
+ok(await toast(A, 'reconnect') && fake.db.blocks.length === 1, 'offline → says to reconnect');
+await A.context().setOffline(false);
+fake.noBlocks = true;
+await refresh(A); await A.waitForTimeout(300);
+await A.evaluate(() => { document.querySelector('#convoMenu').hidden = true; });
+await A.click('#convoMenuBtn');
+ok(await A.locator('#convoBlock').isHidden() && await A.locator('#convoReport').isHidden() && await A.locator('#convoUnfollow').isVisible() && (await A.evaluate(() => window.HustlChat.people.length)) === 1, 'a database without the update: chats work, these two stay hidden');
+fake.noBlocks = false;
+
+console.log('\n▶ privacy page');
+const { page: P } = await device('privacy', { colorScheme: 'light' });
+await P.click('.radio-key[data-screen="settings"]');
+ok(await P.locator('.privacy-line a').isVisible() && await P.locator('#privacyLink').isVisible() && (await P.locator('.ai-privacy a').getAttribute('href')) === 'privacy.html', 'linked where you sign up, in Settings and under Hustl AI');
+await P.click('#privacyLink'); await P.waitForSelector('h1');
+ok(await P.locator('h1').textContent() === 'Privacy' && P.url().endsWith('/privacy.html'), 'it opens');
+for (const s of ['On your device', 'With an account', 'Who can see it', 'Hustl AI and Google', 'How long it is kept', 'Your choices']) ok(await P.locator('h2', { hasText: s }).count() === 1, `covers: ${s}`);
+for (const [w, h] of [[320, 640], [412, 915], [1280, 800]]) { await P.setViewportSize({ width: w, height: h }); ok(await P.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `fits ${w} px wide`); }
+await P.setViewportSize({ width: 412, height: 915 });
+await P.screenshot({ path: path.join(shots, 'phone-android-privacy.png') });
+await P.evaluate(() => localStorage.setItem('hustl:theme', 'dark')); await P.reload();
+ok(await P.evaluate(() => getComputedStyle(document.body).backgroundColor) === 'rgb(22, 16, 12)', 'follows the app’s dark setting');
+await P.locator('a.back').first().click(); await P.waitForSelector('#taskInput');
+ok(await P.locator('#screen-tasks').isVisible(), '"Back to Hustl" returns to the app');
+const swCtx = await browser.newContext({ ...pixel });
+const sp = await swCtx.newPage();
+await sp.goto(base); await sp.evaluate(() => navigator.serviceWorker.ready); await sp.waitForTimeout(800); await sp.reload(); await sp.waitForTimeout(500);
+await swCtx.setOffline(true);
+await sp.goto(base + 'privacy.html');
+ok(await sp.locator('h1').textContent() === 'Privacy', 'installed and offline: the page still opens (not the app instead of it)');
+await sp.goto(base + '#tasks');
+ok(await sp.locator('#taskInput').count() === 1, 'and so does the app');
+await swCtx.close();
+
+ok(errors.length === 0, 'no console errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
+await browser.close();
+server.close();
+console.log(state.failures ? `\n${state.failures} check(s) failed` : '\nAll checks passed');
+process.exit(state.failures ? 1 : 0);

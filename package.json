@@ -1,10 +1,10 @@
 {
   "name": "hustl",
-  "version": "2.15.0",
+  "version": "2.16.0",
   "private": true,
   "description": "Hustl — an offline-first to-do list PWA with a vinyl daily streak.",
   "scripts": {
-    "test": "node tests/version.mjs && node tests/sql.mjs && node tests/phase1.mjs && node tests/lock.mjs && node tests/sync.mjs && node tests/social.mjs && node tests/chat.mjs && node tests/journal.mjs && node tests/daily.mjs && node tests/alarms.mjs && node tests/webpush.mjs && node tests/pushfn.mjs && node tests/push.mjs && node tests/mobile.mjs && node tests/money.mjs && node tests/money2.mjs && node tests/account.mjs && node tests/edit.mjs && node tests/plan.mjs && node tests/search.mjs && node tests/aifn.mjs && node tests/ai.mjs",
+    "test": "node tests/version.mjs && node tests/sql.mjs && node tests/phase1.mjs && node tests/lock.mjs && node tests/sync.mjs && node tests/social.mjs && node tests/chat.mjs && node tests/safety.mjs && node tests/journal.mjs && node tests/daily.mjs && node tests/alarms.mjs && node tests/webpush.mjs && node tests/pushfn.mjs && node tests/push.mjs && node tests/mobile.mjs && node tests/money.mjs && node tests/money2.mjs && node tests/account.mjs && node tests/edit.mjs && node tests/plan.mjs && node tests/search.mjs && node tests/aifn.mjs && node tests/ai.mjs",
     "test:sql": "node tests/sql.mjs",
     "test:app": "node tests/phase1.mjs",
     "test:lock": "node tests/lock.mjs",

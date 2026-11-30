@@ -126,6 +126,15 @@ Everything is saved on the device first and synced to your other devices (priori
 `supabase-update.sql` on projects set up before version 2.4; until then they stay on the device).
 Your vinyl streak record, stats and 7-day meter sit below the page.
 
+## Chat safety and privacy
+- In a chat, ⋮ → **Block** ends the follow both ways; neither can find, follow or message the other until **Unblock** (bottom of
+  Chats). The blocked person isn't told. ⋮ → **Report** sends a reason, an optional note and, if ticked, the last 30 messages,
+  copied by the server so they can't be altered.
+- Reading reports (only you can): Supabase → Table Editor → `reports`, or in the SQL Editor:
+  `select r.created_at, r.reason, r.details, a.handle as reporter, b.handle as reported, r.messages from reports r
+  join profiles a on a.id = r.reporter_id join profiles b on b.id = r.reported_id where r.status = 'new' order by 1 desc;`
+- `privacy.html` says what is stored and who can see it. Update it, and its date, when that changes.
+
 ## Account safety
 There is no email, so a **recovery code** is the way back in after a forgotten password.
 - A new account gets its code straight away (shown once, only a hash is stored); others get one in Settings.

@@ -1,4 +1,4 @@
--- Hustl update 2.15 (income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.16 (block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -501,5 +501,146 @@ do $$ begin
     alter publication supabase_realtime add table public.money_repeats;
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------
+-- CHAT SAFETY — blocking and reporting.
+-- Blocking ends the follow both ways, and neither can follow, find or message the other until it is undone.
+-- The blocked person isn't told: they can't read this table, and looking the blocker up finds no one.
+-- ---------------------------------------------------------------------
+create table if not exists public.blocks (
+  blocker_id uuid not null references public.profiles (id) on delete cascade,
+  blocked_id uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (blocker_id, blocked_id),
+  check (blocker_id <> blocked_id)
+);
+create index if not exists blocks_blocked_idx on public.blocks (blocked_id);
+alter table public.blocks enable row level security;   -- no policies: only the functions below use it
+revoke all on public.blocks from public, anon, authenticated;
+
+-- Internal: has either of these two people blocked the other?
+create or replace function public.is_blocked(a uuid, b uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.blocks where (blocker_id = a and blocked_id = b) or (blocker_id = b and blocked_id = a));
+$$;
+revoke all on function public.is_blocked(uuid, uuid) from public, anon, authenticated;
+
+create or replace function public.block_user(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_id is null or p_id = me or not exists (select 1 from public.profiles where id = p_id) then raise exception 'no such person' using errcode = '22023'; end if;
+  -- the same locks as follows_limit, so a follow at this very moment can't slip past
+  perform pg_advisory_xact_lock(hashtext('hustl-follow:' || least(me, p_id)::text));
+  perform pg_advisory_xact_lock(hashtext('hustl-follow:' || greatest(me, p_id)::text));
+  if (select count(*) from public.blocks where blocker_id = me) >= 500 then raise exception 'block limit' using errcode = 'P0001'; end if;
+  insert into public.blocks (blocker_id, blocked_id) values (me, p_id) on conflict do nothing;
+  delete from public.follows where (follower_id = me and followee_id = p_id) or (follower_id = p_id and followee_id = me);
+end $$;
+
+create or replace function public.unblock_user(p_id uuid)
+returns void language sql security definer set search_path = '' as $$
+  delete from public.blocks where blocker_id = auth.uid() and blocked_id = p_id;
+$$;
+
+create or replace function public.my_blocks()
+returns table (id uuid, handle text, display_name text)
+language sql stable security definer set search_path = '' as $$
+  select p.id, p.handle, p.display_name from public.blocks b join public.profiles p on p.id = b.blocked_id
+  where b.blocker_id = auth.uid() order by b.created_at desc;
+$$;
+
+-- A block stops new follows either way…
+create or replace function public.follows_limit()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  -- Always lock the two people in the same order, so two people following each other at once can't deadlock.
+  perform pg_advisory_xact_lock(hashtext('hustl-follow:' || least(new.follower_id, new.followee_id)::text));
+  perform pg_advisory_xact_lock(hashtext('hustl-follow:' || greatest(new.follower_id, new.followee_id)::text));
+  if public.is_blocked(new.follower_id, new.followee_id) then
+    raise exception 'cannot follow' using errcode = 'P0001';
+  end if;
+  if (select count(*) from public.follows where follower_id = new.follower_id) >= 50 then
+    raise exception 'follow limit: you can follow up to 50 people' using errcode = 'P0001';
+  end if;
+  if (select count(*) from public.follows where followee_id = new.followee_id) >= 50 then
+    raise exception 'follower limit: this person already has 50 followers' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+
+-- …and chatting, whatever the follows say…
+create or replace function public.is_mutual(a uuid, b uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.follows where follower_id = a and followee_id = b)
+     and exists (select 1 from public.follows where follower_id = b and followee_id = a)
+     and not public.is_blocked(a, b);
+$$;
+
+-- …and someone who blocked you can't be found (it looks like nobody has that User ID).
+create or replace function public.lookup_profile(p_handle text)
+returns table (id uuid, handle text, display_name text)
+language sql stable security definer set search_path = public as $$
+  select p.id, p.handle, p.display_name from public.profiles p
+  where auth.uid() is not null and p.handle = lower(btrim(p_handle))
+    and not exists (select 1 from public.blocks b where b.blocker_id = p.id and b.blocked_id = auth.uid());
+$$;
+
+-- Reports: only the person who runs Hustl reads them (Supabase → Table Editor → reports).
+-- The messages are copied here by the server from the real conversation, so they can't be made up or changed,
+-- and they are still there after the chat's 7 days.
+create table if not exists public.reports (
+  id          uuid primary key default gen_random_uuid(),
+  reporter_id uuid not null references public.profiles (id) on delete cascade,
+  reported_id uuid not null references public.profiles (id) on delete cascade,
+  reason      text not null check (reason in ('spam', 'harassment', 'inappropriate', 'impersonation', 'other')),
+  details     text not null default '' check (char_length(details) <= 500),
+  messages    jsonb not null default '[]'::jsonb,
+  status      text not null default 'new',
+  created_at  timestamptz not null default now()
+);
+create index if not exists reports_reporter_idx on public.reports (reporter_id, created_at desc);
+alter table public.reports enable row level security;   -- no policies: the app can send reports, never read them
+revoke all on public.reports from public, anon, authenticated;
+
+create or replace function public.report_user(p_id uuid, p_reason text, p_details text, p_include boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); chat jsonb := '[]'::jsonb;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_id is null or p_id = me then raise exception 'no such person' using errcode = '22023'; end if;
+  -- only someone you have actually dealt with: a follow, a chat, or someone you blocked
+  if not exists (select 1 from public.follows where (follower_id = me and followee_id = p_id) or (follower_id = p_id and followee_id = me))
+     and not exists (select 1 from public.messages where (sender_id = me and recipient_id = p_id) or (sender_id = p_id and recipient_id = me))
+     and not exists (select 1 from public.blocks where blocker_id = me and blocked_id = p_id) then
+    raise exception 'no such person' using errcode = '22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-report:' || me::text));
+  if exists (select 1 from public.reports where reporter_id = me and reported_id = p_id and created_at > now() - interval '1 day') then
+    return jsonb_build_object('ok', false, 'error', 'already');
+  end if;
+  if (select count(*) from public.reports where reporter_id = me and created_at > now() - interval '1 day') >= 10 then
+    return jsonb_build_object('ok', false, 'error', 'too_many');
+  end if;
+  if p_include then
+    select coalesce(jsonb_agg(jsonb_build_object('from', case when m.sender_id = me then 'reporter' else 'reported' end,
+             'at', m.created_at, 'text', m.body, 'photo', m.media_path) order by m.created_at), '[]'::jsonb) into chat
+      from (select * from public.messages x where (x.sender_id = me and x.recipient_id = p_id) or (x.sender_id = p_id and x.recipient_id = me)
+            order by x.created_at desc limit 30) m;
+  end if;
+  insert into public.reports (reporter_id, reported_id, reason, details, messages)
+  values (me, p_id, p_reason, left(btrim(coalesce(p_details, '')), 500), chat);
+  return jsonb_build_object('ok', true);
+end $$;
+
+revoke all on function public.block_user(uuid) from public, anon;
+revoke all on function public.unblock_user(uuid) from public, anon;
+revoke all on function public.my_blocks() from public, anon;
+revoke all on function public.report_user(uuid, text, text, boolean) from public, anon;
+grant execute on function public.block_user(uuid) to authenticated;
+grant execute on function public.unblock_user(uuid) to authenticated;
+grant execute on function public.my_blocks() to authenticated;
+grant execute on function public.report_user(uuid, text, text, boolean) to authenticated;
 
 notify pgrst, 'reload schema';

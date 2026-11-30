@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), summary: new Map(), follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), summary: new Map(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -20,7 +20,8 @@ export function createFakeServer() {
 
   const connected = (uid, other) => db.follows.some(f =>
     (f.follower_id === uid && f.followee_id === other) || (f.followee_id === uid && f.follower_id === other));
-  const mutual = (a, b) => db.follows.some(f => f.follower_id === a && f.followee_id === b)
+  const isBlocked = (a, b) => db.blocks.some(x => (x.blocker === a && x.blocked === b) || (x.blocker === b && x.blocked === a));
+  const mutual = (a, b) => !isBlocked(a, b) && db.follows.some(f => f.follower_id === a && f.followee_id === b)
     && db.follows.some(f => f.follower_id === b && f.followee_id === a);
   const match = (row, filters) => filters.every(([op, col, val]) =>
     op === 'eq' ? row[col] === val
@@ -98,7 +99,22 @@ export function createFakeServer() {
       if (p.fn === 'ensure_profile') { if (!db.profiles.has(uid)) newProfile(uid); return { data: { ...db.profiles.get(uid) } }; }
       if (p.fn === 'lookup_profile') {
         const h = String(p.args.p_handle || '').trim().toLowerCase();
-        return { data: [...db.profiles.values()].filter(x => x.handle === h).map(x => ({ ...x })) };
+        return { data: [...db.profiles.values()].filter(x => x.handle === h && !db.blocks.some(b => b.blocker === x.id && b.blocked === uid)).map(x => ({ ...x })) };
+      }
+      if (!api.noBlocks && ['block_user', 'unblock_user', 'my_blocks', 'report_user'].includes(p.fn)) {   // rules checked for real in tests/sql.mjs
+        const t = p.args.p_id;
+        if (p.fn === 'my_blocks') return { data: db.blocks.filter(b => b.blocker === uid).map(b => ({ ...db.profiles.get(b.blocked) })) };
+        if (p.fn === 'unblock_user') { db.blocks = db.blocks.filter(b => !(b.blocker === uid && b.blocked === t)); return { data: null }; }
+        if (!db.profiles.has(t) || t === uid) return { error: { message: 'no such person' } };
+        if (p.fn === 'block_user') {
+          if (!db.blocks.some(b => b.blocker === uid && b.blocked === t)) db.blocks.push({ blocker: uid, blocked: t });
+          db.follows = db.follows.filter(f => !((f.follower_id === uid && f.followee_id === t) || (f.follower_id === t && f.followee_id === uid)));
+          return { data: null };
+        }
+        if (db.reports.some(r => r.reporter === uid && r.reported === t)) return { data: { ok: false, error: 'already' } };
+        if (api.reportsFull) return { data: { ok: false, error: 'too_many' } };
+        db.reports.push({ reporter: uid, reported: t, reason: p.args.p_reason, details: p.args.p_details, include: p.args.p_include });
+        return { data: { ok: true } };
       }
       if (p.fn === 'summary_save' && !api.oldSchema) {
         const { p_enabled, p_at, p_tz } = p.args;
@@ -282,6 +298,7 @@ export function createFakeServer() {
         const r = p.row;
         if (r.follower_id !== uid) return rls;
         if (r.follower_id === r.followee_id) return { error: { code: '23514', message: 'check constraint' } };
+        if (isBlocked(r.follower_id, r.followee_id)) return { error: { code: 'P0001', message: 'cannot follow' } };
         if (db.follows.some(f => f.follower_id === r.follower_id && f.followee_id === r.followee_id)) return { error: { code: '23505', message: 'duplicate key' } };
         // same limits as supabase.sql: follow at most 50 people, have at most 50 followers
         if (db.follows.filter(f => f.follower_id === r.follower_id).length >= 50) return { error: { code: 'P0001', message: 'follow limit: you can follow up to 50 people' } };

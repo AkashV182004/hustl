@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Privacy · Hustl</title>
+<meta name="description" content="What Hustl stores, where it goes, who can see it, and how to delete it.">
+<meta name="theme-color" content="#2c180c">
+<link rel="icon" href="icons/favicon.png">
+<style>
+  @font-face { font-family: "Playfair Display"; src: url("fonts/playfair.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
+  @font-face { font-family: "Inter"; src: url("fonts/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+  :root { --bg: #e9dcc0; --card: #f7efdf; --text: #2b1d14; --muted: #5c4838; --accent: #a94f1c; --line: rgba(91, 58, 41, .2); color-scheme: light; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #16100c; --card: #221912; --text: #f3e9d2; --muted: #c6b496; --accent: #ea9460; --line: rgba(243, 233, 210, .16); color-scheme: dark; } }
+  :root[data-theme="dark"] { --bg: #16100c; --card: #221912; --text: #f3e9d2; --muted: #c6b496; --accent: #ea9460; --line: rgba(243, 233, 210, .16); color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 1.0625rem/1.6 "Inter", system-ui, sans-serif; overflow-wrap: anywhere;
+    padding: calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(40px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
+  main { max-width: 720px; margin: 0 auto; }
+  h1, h2 { font-family: "Playfair Display", Georgia, serif; line-height: 1.2; }
+  h1 { font-size: 2rem; margin: 12px 0 4px; }
+  h2 { font-size: 1.35rem; margin: 0 0 8px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 18px 20px; margin: 16px 0; }
+  p { margin: 0 0 10px; } ul { margin: 0; padding-left: 20px; } li { margin: 0 0 8px; }
+  a { color: var(--accent); font-weight: 600; }
+  .back { display: inline-flex; align-items: center; min-height: 44px; }
+  .muted { color: var(--muted); }
+</style>
+<script>
+  try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body>
+<main>
+  <a class="back" href="./">← Back to Hustl</a>
+  <h1>Privacy</h1>
+  <p class="muted">What Hustl stores, where it goes, who can see it, and how to delete it. Last updated 30 November 2026.</p>
+
+  <section>
+    <h2>In short</h2>
+    <ul>
+      <li>Hustl works without an account. Then your tasks, notes, reminders and spending stay on your device.</li>
+      <li>With an account, they are also kept on a server so your devices match. Other users can’t see them.</li>
+      <li>Hustl AI sends what you ask, and your lists, to Google. If you don’t use Hustl AI, nothing goes there.</li>
+      <li>There are no ads, no analytics and no tracking, and your data isn’t sold.</li>
+      <li>You can delete your account and everything in it yourself, at any time.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>On your device</h2>
+    <p>Hustl saves your data in your browser’s storage first, so it works offline: tasks, streak, notes, reminders, spending, a copy of recent chats, and your Hustl AI conversation with small copies of photos you sent it.</p>
+    <p>Search happens on the device. The fingerprint, face or PIN lock uses your device’s own screen lock; Hustl never receives your fingerprint, face or PIN.</p>
+    <p>Signing out leaves your lists on that device. Deleting your account clears the device you do it on; other devices keep their offline copy until you clear the app’s data there.</p>
+  </section>
+
+  <section>
+    <h2>With an account</h2>
+    <p>No email or phone number is asked for. These are kept on the server:</p>
+    <ul>
+      <li><b>Account:</b> your username, display name and User ID. Your password is stored only in scrambled form (a bcrypt hash), and your recovery code only as a hash.</li>
+      <li><b>Your lists:</b> tasks, streak, notes, reminders, spending, income, repeats, budget and your morning summary time.</li>
+      <li><b>Chats:</b> messages and photos you send to friends, who follows whom, and people you blocked.</li>
+      <li><b>Notifications:</b> if you allow them, your device’s push address, its time zone and browser type.</li>
+      <li><b>Hustl AI:</b> how many messages you sent each day (for the daily limit). Hustl’s server passes the conversation on without storing it; it is kept only on your device.</li>
+    </ul>
+    <p>The sign-in service also records technical details such as IP address, browser and sign-in times, to keep accounts safe.</p>
+  </section>
+
+  <section>
+    <h2>Who can see it</h2>
+    <ul>
+      <li><b>Other users:</b> not your lists or spending. People you follow, or who follow you, see your display name and User ID. Anyone who enters your exact User ID can see your display name, unless you blocked them. Only you and the friend you chat with see that chat.</li>
+      <li><b>The person who runs Hustl:</b> manages the server and could technically open what is stored there. Chats are protected on the way and by access rules, but they are <b>not end-to-end encrypted</b>. Don’t send passwords or bank details.</li>
+      <li><b>Reports:</b> if you report someone, the person who runs Hustl sees your report and, if you leave it ticked, up to the last 30 messages between you two. The reported person isn’t told who reported them.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Hustl AI and Google</h2>
+    <p>When you send Hustl AI a message, these go to Google’s Gemini service to get the answer: your recent messages in that conversation, any photo you attach, your tasks and reminders, your local time, and, if you use Money, totals for three months, your budget, repeats and the latest 30 expenses.</p>
+    <p>Hustl currently uses Gemini’s free tier. Google says it uses what is sent on the free tier to improve its products, that people may read it, and not to send sensitive, confidential or personal information. So <b>leave such things out of what you send to Hustl AI</b>. See Google’s <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API terms</a>.</p>
+    <p>Google’s terms are for adults, so Hustl AI is meant for people aged 18 and over.</p>
+    <p>A “Search Google” button opens Google only when you tap it.</p>
+  </section>
+
+  <section>
+    <h2>Who helps run Hustl</h2>
+    <ul>
+      <li><b>Supabase</b> keeps the database, photos and sign-in (servers in Ireland).</li>
+      <li><b>GitHub Pages</b> delivers the app itself, and sees your IP address when you load it.</li>
+      <li><b>Google</b> answers Hustl AI, as above.</li>
+      <li><b>Your browser’s push service</b> (Google, Apple, Mozilla or Microsoft) delivers notifications. Their content is encrypted, so the service can’t read it.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>How long it is kept</h2>
+    <ul>
+      <li><b>Chat messages:</b> deleted 7 days after they are sent. Photos can’t be opened after 7 days; the files are removed when the sender next uses Hustl.</li>
+      <li><b>Reports:</b> kept with the messages they include until they have been dealt with, or until either account is deleted.</li>
+      <li><b>Removed tasks, reminders and money entries:</b> marked as removed, so your other devices remove them too, and kept in that form until you delete your account.</li>
+      <li><b>Everything else:</b> until you remove it or delete your account. Copies in providers’ logs can last a little longer.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Your choices</h2>
+    <ul>
+      <li><b>Get a copy:</b> Settings → Backup → Export JSON.</li>
+      <li><b>Delete everything:</b> Settings → Password &amp; account → Delete my account. It removes your data from the server straight away and can’t be undone.</li>
+      <li><b>Block or report someone:</b> open the chat and tap ⋮ at the top.</li>
+      <li><b>Camera and notifications:</b> used only if you allow them. You can turn them off in your phone’s settings.</li>
+      <li><b>Hustl AI:</b> simply don’t use it, and nothing is sent to Google. “Clear chat” removes the conversation from your device.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Questions</h2>
+    <p>Hustl is made by AkashV182004. Ask on the <a href="https://github.com/AkashV182004/hustl/issues" target="_blank" rel="noopener noreferrer">project page</a>. It is public, so don’t post private details there.</p>
+    <p class="muted">If this page changes in an important way, the date at the top changes too.</p>
+  </section>
+  <a class="back" href="./">← Back to Hustl</a>
+</main>
+</body>
+</html>
