@@ -126,6 +126,16 @@ Everything is saved on the device first and synced to your other devices (priori
 `supabase-update.sql` on projects set up before version 2.4; until then they stay on the device).
 Your vinyl streak record, stats and 7-day meter sit below the page.
 
+## Account safety
+There is no email, so a **recovery code** is the way back in after a forgotten password.
+- A new account gets its code straight away (shown once, only a hash is stored); others get one in Settings.
+- **Forgot password?** username + code → a new password, every device signed out, and a fresh code (a code works once).
+- **Change password** signs out your other devices. **Delete my account** removes everything on the server and this device.
+- All of these ask for the password (or the code); 5 wrong passwords mean a 15-minute wait. See `account_*` in `supabase.sql`.
+
+## Editing
+Tap a task to fix its words or switch it between just today and daily; tap a reminder to change its words or time.
+
 ## Money (the expense tracker tab)
 Track what you spend each month, in rupees.
 - **Add an expense:** amount, category (Food, Groceries, Travel, Shopping, Bills, Fun, Health, Study, Other), an optional

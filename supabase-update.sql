@@ -1,4 +1,4 @@
--- Hustl update 2.12 (the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.13 (account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -203,5 +203,168 @@ do $$ begin
     alter publication supabase_realtime add table public.completion_log;
   end if;
 end $$;
+
+notify pgrst, 'reload schema';
+
+-- ---------------------------------------------------------------------
+-- ACCOUNT — recovery code (for a forgotten password), changing the password, deleting the account.
+-- There is no email, so a recovery code (100 random bits, shown once, stored only as a hash) is the way back in.
+-- Every change asks for the password again, with at most 5 wrong tries per 15 minutes.
+-- ---------------------------------------------------------------------
+create table if not exists public.account_security (
+  user_id      uuid primary key references auth.users (id) on delete cascade,
+  code_hash    text,
+  code_made_at timestamptz,
+  fails        integer not null default 0,
+  locked_until timestamptz
+);
+alter table public.account_security enable row level security;   -- no policies: only the functions below use it
+revoke all on public.account_security from public, anon, authenticated;
+
+-- Internal: is this the person's password? null = yes, otherwise 'wrong_password' or 'wait'.
+create or replace function public.account_check(p_uid uuid, p_password text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare s public.account_security; h text;
+begin
+  insert into public.account_security (user_id) values (p_uid) on conflict (user_id) do nothing;
+  select * into s from public.account_security where user_id = p_uid for update;   -- one try at a time
+  if s.locked_until > now() then return 'wait'; end if;
+  select encrypted_password into h from auth.users where id = p_uid;
+  if coalesce(h, '') <> '' and extensions.crypt(coalesce(p_password, ''), h) = h then
+    update public.account_security set fails = 0, locked_until = null where user_id = p_uid;
+    return null;
+  end if;
+  update public.account_security
+    set locked_until = case when fails + 1 >= 5 then now() + interval '15 minutes' end,
+        fails = case when fails + 1 >= 5 then 0 else fails + 1 end
+    where user_id = p_uid;
+  return 'wrong_password';
+end $$;
+
+-- Internal: make a new code for this person (replacing any old one), keep its hash, return it once.
+create or replace function public.account_new_code(p_uid uuid)
+returns text language plpgsql security definer set search_path = '' as $$
+declare
+  letters constant text := '0123456789ABCDEFGHJKMNPQRSTVWXYZ';   -- 32 characters, none easily confused
+  b bytea := extensions.gen_random_bytes(20);
+  code text := '';
+begin
+  for i in 0..19 loop
+    code := code || substr(letters, (get_byte(b, i) & 31) + 1, 1);
+  end loop;
+  insert into public.account_security (user_id, code_hash, code_made_at)
+  values (p_uid, encode(extensions.digest(code, 'sha256'), 'hex'), now())
+  on conflict (user_id) do update set code_hash = excluded.code_hash, code_made_at = excluded.code_made_at;
+  return substr(code, 1, 5) || '-' || substr(code, 6, 5) || '-' || substr(code, 11, 5) || '-' || substr(code, 16, 5);
+end $$;
+
+create or replace function public.account_bad_password(p_new text)
+returns boolean language sql immutable set search_path = '' as $$
+  select char_length(coalesce(p_new, '')) < 8 or octet_length(coalesce(p_new, '')) > 72;
+$$;
+revoke all on function public.account_check(uuid, text) from public, anon, authenticated;
+revoke all on function public.account_new_code(uuid) from public, anon, authenticated;
+revoke all on function public.account_bad_password(text) from public, anon, authenticated;
+
+-- When my recovery code was made (null = I don't have one).
+create or replace function public.account_code_made()
+returns timestamptz language sql stable security definer set search_path = '' as $$
+  select code_made_at from public.account_security where user_id = auth.uid();
+$$;
+
+-- A new recovery code, shown once. → { ok, code } or { ok: false, error }
+create or replace function public.account_make_code(p_password text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare e text;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  e := public.account_check(auth.uid(), p_password);
+  if e is not null then return jsonb_build_object('ok', false, 'error', e); end if;
+  return jsonb_build_object('ok', true, 'code', public.account_new_code(auth.uid()));
+end $$;
+
+-- Change the password. Other devices are signed out and stop getting notifications (this one registers again).
+create or replace function public.account_change_password(p_current text, p_new text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare e text; me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if public.account_bad_password(p_new) then return jsonb_build_object('ok', false, 'error', 'weak_password'); end if;
+  e := public.account_check(me, p_current);
+  if e is not null then return jsonb_build_object('ok', false, 'error', e); end if;
+  update auth.users set encrypted_password = extensions.crypt(p_new, extensions.gen_salt('bf', 10)), updated_at = now() where id = me;
+  delete from auth.sessions where user_id = me and id::text <> coalesce(auth.jwt() ->> 'session_id', '');
+  delete from public.push_subscriptions where user_id = me;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Forgot the password: username + recovery code → a new password, every device signed out, and a fresh code.
+-- The answer is the same for an unknown username and a wrong code.
+create or replace function public.account_reset_password(p_username text, p_code text, p_new text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  u text := lower(btrim(coalesce(p_username, '')));
+  c text := translate(regexp_replace(upper(left(coalesce(p_code, ''), 100)), '[^0-9A-Z]', '', 'g'), 'OIL', '011');
+  who uuid;
+begin
+  if public.account_bad_password(p_new) then return jsonb_build_object('ok', false, 'error', 'weak_password'); end if;
+  if u !~ '^[a-z0-9_]{3,20}$' or char_length(c) <> 20 then return jsonb_build_object('ok', false, 'error', 'wrong_code'); end if;
+  select s.user_id into who
+    from auth.users a join public.account_security s on s.user_id = a.id
+    where a.email = u || '@hustl.invalid' and s.code_hash = encode(extensions.digest(c, 'sha256'), 'hex')
+    for update of s;   -- a code works once
+  if who is null then return jsonb_build_object('ok', false, 'error', 'wrong_code'); end if;
+  update auth.users set encrypted_password = extensions.crypt(p_new, extensions.gen_salt('bf', 10)), updated_at = now() where id = who;
+  delete from auth.sessions where user_id = who;
+  delete from public.push_subscriptions where user_id = who;
+  update public.account_security set fails = 0, locked_until = null where user_id = who;
+  return jsonb_build_object('ok', true, 'code', public.account_new_code(who));
+end $$;
+
+-- Deleting an account, step 1: check the password and list this person's own photos
+-- (the app removes the files through the Storage API; SQL can't delete the actual files).
+create or replace function public.account_delete_check(p_password text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare e text; me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  e := public.account_check(me, p_password);
+  if e is not null then return jsonb_build_object('ok', false, 'error', e); end if;
+  return jsonb_build_object('ok', true, 'files', coalesce((
+    select jsonb_agg(f.name) from (select o.name from storage.objects o
+      where o.bucket_id = 'chat-media' and (storage.foldername(o.name))[1] = me::text limit 1000) f), '[]'::jsonb));
+end $$;
+
+-- Step 2: everything this person has goes with the account (tasks, streak, notes, reminders, spending, chats, follows…).
+create or replace function public.account_delete(p_password text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare e text; me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  e := public.account_check(me, p_password);
+  if e is not null then return jsonb_build_object('ok', false, 'error', e); end if;
+  if exists (select 1 from storage.objects o where o.bucket_id = 'chat-media' and (storage.foldername(o.name))[1] = me::text) then
+    return jsonb_build_object('ok', false, 'error', 'files_left');
+  end if;
+  delete from auth.users where id = me;
+  return jsonb_build_object('ok', true);
+end $$;
+
+revoke all on function public.account_code_made() from public, anon;
+revoke all on function public.account_make_code(text) from public, anon;
+revoke all on function public.account_change_password(text, text) from public, anon;
+revoke all on function public.account_delete_check(text) from public, anon;
+revoke all on function public.account_delete(text) from public, anon;
+grant execute on function public.account_code_made() to authenticated;
+grant execute on function public.account_make_code(text) to authenticated;
+grant execute on function public.account_change_password(text, text) to authenticated;
+grant execute on function public.account_delete_check(text) to authenticated;
+grant execute on function public.account_delete(text) to authenticated;
+revoke all on function public.account_reset_password(text, text, text) from public;
+grant execute on function public.account_reset_password(text, text, text) to anon, authenticated;
+
+-- Syncing only what changed since last time looks rows up by owner and server time.
+create index if not exists expenses_user_changed_idx on public.expenses (user_id, server_updated_at);
+create index if not exists alarms_user_changed_idx on public.alarms (user_id, server_updated_at);
 
 notify pgrst, 'reload schema';

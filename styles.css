@@ -1253,3 +1253,21 @@ body.convo-open .toasts { bottom: calc(92px + var(--safe-b)) !important; }
 
 /* five buttons in the bottom menu on small phones */
 @media (max-width: 899px) { .radio-key span { font-size: .8rem; } }
+
+/* ---------- Editing, and the account screens ---------- */
+.task-text, .alarm-main { cursor: pointer; border-radius: 8px; }
+.task-text:focus-visible, .alarm-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.edit-text { display: block; resize: vertical; line-height: 1.4; margin-bottom: 12px; }
+.dlg .field-label { margin-top: 10px; }
+.sec-box { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.sec-box h4 { margin: 0 0 6px; font-size: 1.05rem; }
+.sec-box[data-code="no"] #codeStatus { color: var(--accent); font-weight: 600; }
+.linkish.danger { color: #b4442a; }
+.btn.danger { background: #a53a22; }
+.code-box { margin: 12px 0 18px; padding: 16px 10px; border-radius: 14px; border: 1.5px dashed var(--border-strong); background: var(--card);
+  text-align: center; font-family: ui-monospace, Consolas, monospace; font-weight: 700; font-size: clamp(1rem, 4.6vw, 1.25rem); letter-spacing: .04em; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
+.code-in { font-family: ui-monospace, Consolas, monospace; text-transform: uppercase; }
+.sure { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 8px; font-weight: 600; }
+.sure input { width: 22px; height: 22px; accent-color: #a53a22; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .linkish.danger { color: #ea8a70; } }
+:root[data-theme="dark"] .linkish.danger { color: #ea8a70; }

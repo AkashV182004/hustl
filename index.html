@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.12.0">
+  <link rel="stylesheet" href="styles.css?v=2.13.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -155,6 +155,7 @@
                   </div>
                 </form>
                 <p class="empty" id="emptyState" hidden>Quiet page… write your first task above ✒️</p>
+                <p class="j-hint">Tap a task or reminder to edit it.</p>
                 <div class="j-fill" aria-hidden="true"></div>
                 <footer class="list-foot">
                   <span id="leftCount">0 tasks left</span>
@@ -464,6 +465,7 @@
               <button class="btn" type="submit" id="acctGo">Sign in</button>
               <button class="btn ghost" type="button" id="acctCreate">Create account</button>
             </div>
+            <button class="linkish" type="button" id="acctForgot">Forgot password?</button>
           </form>
           <div id="acctSignedIn" hidden>
             <p class="note">Signed in as <b id="acctEmailShow"></b></p>
@@ -485,6 +487,15 @@
             <div class="row">
               <button class="btn" type="button" id="acctSyncNow">Sync now</button>
               <button class="btn ghost" type="button" id="acctSignOut">Sign out</button>
+            </div>
+            <div class="sec-box" id="secBox" hidden>
+              <h4>Password &amp; account</h4>
+              <p class="note" id="codeStatus"></p>
+              <div class="row">
+                <button class="btn ghost" type="button" id="secCode">Get a recovery code</button>
+                <button class="btn ghost" type="button" id="secChange">Change password</button>
+              </div>
+              <button class="linkish danger" type="button" id="secDelete">Delete my account</button>
             </div>
           </div>
           <p class="note offline-msg" id="acctOffline" hidden>Radio's off… reconnect to sign in or sync.</p>
@@ -605,6 +616,113 @@
     </div>
   </dialog>
 
+  <!-- Edit a task -->
+  <dialog class="dlg" id="taskEditDlg" aria-labelledby="taskEditTitle">
+    <form id="taskEditForm" novalidate>
+      <h3 id="taskEditTitle">Edit task</h3>
+      <label class="sr-only" for="taskEditText">Task</label>
+      <textarea id="taskEditText" class="field edit-text" rows="3" maxlength="500" enterkeyhint="done"></textarea>
+      <div class="segmented wide" role="radiogroup" aria-label="How often">
+        <button class="dial-btn" type="button" role="radio" data-edit-kind="once" aria-checked="true">Just today</button>
+        <button class="dial-btn" type="button" role="radio" data-edit-kind="daily" aria-checked="false">↻ Daily task</button>
+      </div>
+      <p class="dlg-msg" id="taskEditMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="taskEditCancel">Cancel</button>
+        <button class="btn" type="submit" id="taskEditSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit a reminder -->
+  <dialog class="dlg" id="alarmEditDlg" aria-labelledby="alarmEditTitle">
+    <form id="alarmEditForm" novalidate>
+      <h3 id="alarmEditTitle">Edit reminder</h3>
+      <label class="field-label" for="alarmEditText">Remind me to</label>
+      <input id="alarmEditText" class="field" type="text" maxlength="200" autocomplete="off" enterkeyhint="done">
+      <label class="field-label" for="alarmEditAt">Date and time</label>
+      <input id="alarmEditAt" class="field" type="datetime-local" step="60">
+      <p class="dlg-msg" id="alarmEditMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="alarmEditCancel">Cancel</button>
+        <button class="btn" type="submit" id="alarmEditSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Account: recovery code, passwords, deleting -->
+  <dialog class="dlg" id="codeAskDlg" aria-labelledby="codeAskTitle">
+    <form id="codeAskForm" novalidate>
+      <h3 id="codeAskTitle">Recovery code</h3>
+      <p class="note" id="codeAskNote"></p>
+      <label class="field-label" for="codeAskPw">Password</label>
+      <input id="codeAskPw" class="field" type="password" autocomplete="current-password" maxlength="72">
+      <p class="dlg-msg" id="codeAskMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" data-acct-close>Cancel</button>
+        <button class="btn" type="submit">Show my code</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dlg" id="codeDlg" aria-labelledby="codeTitle">
+    <h3 id="codeTitle">Save your recovery code</h3>
+    <p class="note">If you forget your password, this code and your username (<b id="codeWho"></b>) are the only way back in. It’s shown once, so write it down or keep it somewhere safe. Don’t share it.</p>
+    <p class="code-box" id="codeText"></p>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="codeCopy">Copy</button>
+      <button class="btn" type="button" id="codeDone">I’ve saved it</button>
+    </div>
+  </dialog>
+  <dialog class="dlg" id="resetDlg" aria-labelledby="resetTitle">
+    <form id="resetForm" novalidate>
+      <h3 id="resetTitle">Forgot your password?</h3>
+      <p class="note">Enter the recovery code you saved, and choose a new password. All your devices will be signed out.</p>
+      <label class="field-label" for="resetUser">Username</label>
+      <input id="resetUser" class="field" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20">
+      <label class="field-label" for="resetCode">Recovery code</label>
+      <input id="resetCode" class="field code-in" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="XXXXX-XXXXX-XXXXX-XXXXX">
+      <label class="field-label" for="resetNew">New password</label>
+      <input id="resetNew" class="field" type="password" autocomplete="new-password" maxlength="72">
+      <label class="field-label" for="resetNew2">New password again</label>
+      <input id="resetNew2" class="field" type="password" autocomplete="new-password" maxlength="72">
+      <p class="dlg-msg" id="resetMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" data-acct-close>Cancel</button>
+        <button class="btn" type="submit" id="resetGo">Set new password</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dlg" id="pwDlg" aria-labelledby="pwTitle">
+    <form id="pwForm" novalidate>
+      <h3 id="pwTitle">Change password</h3>
+      <label class="field-label" for="pwOld">Current password</label>
+      <input id="pwOld" class="field" type="password" autocomplete="current-password" maxlength="72">
+      <label class="field-label" for="pwNew">New password</label>
+      <input id="pwNew" class="field" type="password" autocomplete="new-password" maxlength="72">
+      <label class="field-label" for="pwNew2">New password again</label>
+      <input id="pwNew2" class="field" type="password" autocomplete="new-password" maxlength="72">
+      <p class="dlg-msg" id="pwMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" data-acct-close>Cancel</button>
+        <button class="btn" type="submit" id="pwGo">Change password</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dlg" id="delDlg" aria-labelledby="delTitle">
+    <form id="delForm" novalidate>
+      <h3 id="delTitle">Delete <span id="delWho"></span>?</h3>
+      <p class="note">This deletes your account and everything in it: tasks, streak, notes, reminders, spending, chats and photos. It clears this device too. It can’t be undone. To keep a copy of your lists and spending, use Backup first.</p>
+      <label class="field-label" for="delPw">Password</label>
+      <input id="delPw" class="field" type="password" autocomplete="current-password" maxlength="72">
+      <label class="sure"><input type="checkbox" id="delSure"> <span>Yes, delete everything</span></label>
+      <p class="dlg-msg" id="delMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" data-acct-close>Keep my account</button>
+        <button class="btn danger" type="submit" id="delGo">Delete account</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Money: monthly budget -->
   <dialog class="dlg" id="budgetDlg" aria-labelledby="budgetTitle">
     <form id="budgetForm" novalidate>
@@ -665,13 +783,14 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.12.0"></script>
+  <script src="config.js?v=2.13.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.12.0" defer></script>
-  <script src="sync.js?v=2.12.0" defer></script>
-  <script src="chat.js?v=2.12.0" defer></script>
-  <script src="ai.js?v=2.12.0" defer></script>
-  <script src="money.js?v=2.12.0" defer></script>
-  <script src="lock.js?v=2.12.0" defer></script>
+  <script src="app.js?v=2.13.0" defer></script>
+  <script src="sync.js?v=2.13.0" defer></script>
+  <script src="chat.js?v=2.13.0" defer></script>
+  <script src="ai.js?v=2.13.0" defer></script>
+  <script src="money.js?v=2.13.0" defer></script>
+  <script src="account.js?v=2.13.0" defer></script>
+  <script src="lock.js?v=2.13.0" defer></script>
 </body>
 </html>

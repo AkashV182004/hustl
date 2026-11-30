@@ -30,6 +30,9 @@ await db.exec(`
     created_at timestamptz, updated_at timestamptz, unique (provider_id, provider));
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  create function auth.jwt() returns jsonb language sql stable as
+    $$ select jsonb_build_object('session_id', nullif(current_setting('request.jwt.claim.session_id', true), '')) $$;
+  create table auth.sessions (id uuid primary key, user_id uuid not null references auth.users (id) on delete cascade);
   grant usage on schema auth to anon, authenticated;
   create schema storage;
   create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
@@ -244,6 +247,76 @@ ok((await as(U2, `select * from public.money_budget`)).rows.length === 0, "nobod
 await budget(U1, 5, '2026-11-28T09:00:00Z');
 ok(Number((await as(U1, `select monthly from public.money_budget`)).rows[0].monthly) === 20000, 'an older budget arriving late does not overwrite a newer one');
 ok(!!(await budget(U1, -1, '2026-11-28T11:00:00Z')).error, 'a negative budget is refused');
+
+console.log('\n▶ account: recovery code, password, deleting');
+await as(null, `select public.register_user('zoe', 'first-pass-1')`);
+const Z = (await db.query(`select id from auth.users where email = 'zoe@hustl.invalid'`)).rows[0].id;
+const one = async (uid, sql, params) => { const r = await as(uid, sql, params); return r.error ? { error: r.error } : Object.values(r.rows[0])[0]; };
+const pwOk = async pw => (await db.query(`select encrypted_password = extensions.crypt($1, encrypted_password) as y from auth.users where id = '${Z}'`, [pw])).rows[0].y;
+const S1 = 'aaaaaaaa-0000-4000-8000-000000000001', S2 = 'aaaaaaaa-0000-4000-8000-000000000002';
+const sessions = async () => (await db.query(`select id from auth.sessions where user_id = '${Z}' order by 1`)).rows.map(r => r.id);
+const devices = async () => (await db.query(`select count(*)::int n from public.push_subscriptions where user_id = '${Z}'`)).rows[0].n;
+await db.exec(`insert into auth.sessions values ('${S1}', '${Z}'), ('${S2}', '${Z}')`);
+await as(Z, `select public.save_push_subscription('https://push.example/z', 'k', 'a', 'UTC', 'x')`);
+
+ok((await one(Z, `select public.account_code_made()`)) === null, 'a new account has no recovery code yet');
+ok((await one(Z, `select public.account_make_code('nope-nope')`)).error === 'wrong_password', 'making one needs the password');
+const made = await one(Z, `select public.account_make_code('first-pass-1')`);
+ok(made.ok && /^([0-9A-HJKMNP-TV-Z]{5}-){3}[0-9A-HJKMNP-TV-Z]{5}$/.test(made.code), `with it you get a code like ${made.code.slice(0, 6)}…`);
+ok((await one(Z, `select public.account_code_made()`)) !== null, 'and it is remembered that you have one');
+const stored = (await db.query(`select code_hash from public.account_security where user_id = '${Z}'`)).rows[0].code_hash;
+ok(/^[0-9a-f]{64}$/.test(stored) && !stored.includes(made.code.replaceAll('-', '').toLowerCase()), 'only a hash of the code is stored');
+for (const who of [null, Z]) {
+  ok(!!(await as(who, `select * from public.account_security`)).error, `${who ? 'the person' : 'a visitor'} can't read the stored codes`);
+  for (const f of [`account_check('${Z}', 'x')`, `account_new_code('${Z}')`]) ok(!!(await as(who, `select public.${f}`)).error, `${who ? 'the person' : 'a visitor'} can't call ${f.split('(')[0]} directly`);
+}
+for (const f of [`account_make_code('x')`, `account_change_password('x', 'yyyyyyyy')`, `account_delete_check('x')`, `account_delete('x')`, 'account_code_made()']) ok(!!(await as(null, `select public.${f}`)).error, `visitors can't call ${f.split('(')[0]}`);
+
+await db.exec(`select set_config('request.jwt.claim.session_id', '${S1}', false)`);
+ok((await one(Z, `select public.account_change_password('first-pass-1', 'short')`)).error === 'weak_password', 'a short new password is refused');
+ok((await one(Z, `select public.account_change_password('wrong-pass', 'second-pass-2')`)).error === 'wrong_password' && await pwOk('first-pass-1'), 'changing it needs the current one');
+ok((await one(Z, `select public.account_change_password('first-pass-1', 'second-pass-2')`)).ok && await pwOk('second-pass-2') && !(await pwOk('first-pass-1')), 'the password changes');
+ok((await sessions()).join() === S1, 'other devices are signed out, this one stays');
+ok((await devices()) === 0, 'and other devices stop getting notifications');
+
+const reset = (u, c, n) => one(null, `select public.account_reset_password($1, $2, $3)`, [u, c, n]);
+ok((await reset('zoe', 'AAAAA-AAAAA-AAAAA-AAAAA', 'third-pass-3')).error === 'wrong_code', 'a wrong code is refused');
+ok((await reset('nobody_here', made.code, 'third-pass-3')).error === 'wrong_code', 'an unknown username gets the same answer');
+ok((await reset('zoe', '', 'third-pass-3')).error === 'wrong_code' && (await reset('zoe', null, 'third-pass-3')).error === 'wrong_code', 'an empty code is refused');
+ok((await reset('a', made.code, 'third-pass-3')).error === 'wrong_code' && await pwOk('second-pass-2'), 'and nothing changed');
+await db.exec(`insert into auth.users (id, email) values ('99999999-0000-4000-8000-000000000009', 'nocode@hustl.invalid')`);
+ok((await reset('nocode', made.code, 'third-pass-3')).error === 'wrong_code', "someone else's code doesn't work");
+const typed = ' ' + made.code.toLowerCase().replaceAll('0', 'o').replaceAll('1', 'l').replaceAll('-', ' ');
+const back = await reset('ZOE', typed, 'third-pass-3');
+ok(back.ok && await pwOk('third-pass-3'), 'the right code (any case, spaces, o for 0) sets a new password');
+ok((await sessions()).length === 0, 'every device is signed out');
+ok(back.code && back.code !== made.code && (await reset('zoe', made.code, 'fourth-pass-4')).error === 'wrong_code', 'the code works once; you get a fresh one');
+
+for (let i = 0; i < 5; i++) await one(Z, `select public.account_make_code('guess-${i}-xx')`);
+ok((await one(Z, `select public.account_make_code('third-pass-3')`)).error === 'wait', 'after 5 wrong passwords even the right one has to wait');
+ok((await one(Z, `select public.account_delete('third-pass-3')`)).error === 'wait', '(deleting too)');
+await db.exec(`update public.account_security set locked_until = now() - interval '1 second' where user_id = '${Z}'`);
+ok((await one(Z, `select public.account_make_code('third-pass-3')`)).ok, 'and works again after 15 minutes');
+
+await as(Z, `insert into public.tasks (id, user_id, text, created_at, updated_at) values (gen_random_uuid(), '${Z}', 'x', now(), now())`);
+await as(Z, `insert into public.expenses (id, user_id, amount, category, spent_on, updated_at) values (gen_random_uuid(), '${Z}', 5, 'food', '2026-11-28', now())`);
+await as(Z, `insert into public.money_budget (user_id, monthly, updated_at) values ('${Z}', 5, now())`);
+await alarm(Z, '12121212-1212-4212-8212-121212121212', 'bye', '2026-12-07T19:00:00Z', '2026-11-05T10:00:00Z');
+await db.exec(`insert into storage.objects (bucket_id, name) values ('chat-media', '${Z}/${U1}/a.jpg'), ('chat-media', '${U1}/${Z}/b.jpg');
+  insert into public.follows (follower_id, followee_id) values ('${Z}', '${U1}'), ('${U1}', '${Z}') on conflict do nothing;`);
+ok((await one(Z, `select public.account_delete_check('bad-bad-bad')`)).error === 'wrong_password', 'deleting needs the password');
+const chk = await one(Z, `select public.account_delete_check('third-pass-3')`);
+ok(chk.ok && chk.files.length === 1 && chk.files[0] === `${Z}/${U1}/a.jpg`, 'it lists only your own photos to remove');
+ok((await one(Z, `select public.account_delete('third-pass-3')`)).error === 'files_left', 'the account is not deleted while your photos are still stored');
+await db.exec(`delete from storage.objects where name = '${Z}/${U1}/a.jpg'`);
+const others = (await db.query(`select count(*)::int n from auth.users`)).rows[0].n;
+ok((await one(Z, `select public.account_delete('third-pass-3')`)).ok, 'the account is deleted');
+let left = 0;
+for (const t of ['tasks', 'expenses', 'money_budget', 'alarms', 'notes', 'completion_log', 'push_subscriptions', 'ai_usage', 'account_security']) left += (await db.query(`select count(*)::int n from public.${t} where user_id = '${Z}'`)).rows[0].n;
+left += (await db.query(`select (select count(*) from public.profiles where id = '${Z}') + (select count(*) from public.follows where '${Z}' in (follower_id, followee_id)) + (select count(*) from auth.identities where user_id = '${Z}') as n`)).rows.reduce((a, r) => a + Number(r.n), 0);
+ok(left === 0, 'with everything that was theirs, in every table');
+ok((await db.query(`select count(*)::int n from auth.users`)).rows[0].n === others - 1, "and nobody else's account is touched");
+await db.exec(`delete from storage.objects where name = '${U1}/${Z}/b.jpg'`);
 
 console.log('\n▶ push: devices for notifications');
 const EP = 'https://fcm.googleapis.com/fcm/send/device-1';

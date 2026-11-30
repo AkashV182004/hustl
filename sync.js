@@ -97,6 +97,35 @@
   };
   const TASK_COLS = () => ['id', 'text', 'created_at', 'done_at', 'updated_at', 'deleted', 'server_updated_at', ...OPTIONAL_COLS.filter(c => !missingCols.has(c))].join(',');
 
+  // Reminders and expenses: download only rows the server changed since last time (remembered per account), then
+  // upload only rows the server doesn't have yet. false = this database doesn't have the table.
+  async function pullChanged(table, cols, uid, merge) {
+    const key = `cursor:${table}:${uid}`;
+    const at = await H.store.get(key, null);
+    let since = at ? new Date(new Date(at).getTime() - PULL_OVERLAP_MS).toISOString() : '1970-01-01T00:00:00.000Z', last = at;
+    for (;;) {
+      const { data, error } = await sb.from(table).select(cols + ',server_updated_at')
+        .gt('server_updated_at', since).order('server_updated_at', { ascending: true }).limit(PAGE);
+      if (error && missingTable(error)) return false;
+      if (error) throw error;
+      if (!session || session.user.id !== uid) throw new Error('signed out meanwhile');
+      if (data.length) { await merge(data, { server: true }); since = last = data[data.length - 1].server_updated_at; }
+      if (data.length < PAGE) break;
+    }
+    if (last && last !== at) await H.store.set(key, last);
+    return true;
+  }
+  async function pushChanged(table, list, toServer, save) {
+    const up = list.filter(x => x.synced !== x.updated_at);
+    for (let i = 0; i < up.length; i += PAGE) {
+      const part = up.slice(i, i + PAGE).map(x => [x, x.updated_at]);
+      const { error } = await sb.from(table).upsert(part.map(([x]) => toServer(x)), { onConflict: 'id' });
+      if (error) throw error;
+      part.forEach(([x, sent]) => { x.synced = sent; });   // edited again meanwhile? then it still counts as not uploaded
+      await save();
+    }
+  }
+
   async function syncNow() {
     if (!sb || !session || !navigator.onLine) { updateAir(); renderAccount(); return; }
     if (syncing) { again = true; return; }
@@ -104,6 +133,7 @@
     const uid = session.user.id;
     const cursorKey = 'syncCursor:' + uid;
     try {
+      await H.useAccount(uid);   // reminders and spending belong to one account
       let cursor = await H.store.get(cursorKey, null);
       if (!cursor) { // first sync of this account on this device: upload everything we have
         const owner = await H.store.get('syncOwner', null);
@@ -180,41 +210,17 @@
 
       // 5) Reminder alarms: newer side wins per alarm, both ways.
       if (!noAlarmsTable) {
-        const { data: aRows, error: aErr } = await sb.from('alarms').select('id,text,due_at,done_at,deleted,updated_at');
-        if (aErr && missingTable(aErr)) noAlarmsTable = true;
-        else if (aErr) throw aErr;
-        else {
-          await H.mergeAlarms(aRows);
-          const remote = Object.fromEntries(aRows.map(r => [r.id, iso(r.updated_at)]));
-          const up = H.state.alarms.filter(a => !remote[a.id] || a.updated_at > remote[a.id])
-            .map(a => ({ id: a.id, user_id: uid, text: a.text, due_at: a.due_at, done_at: a.done_at, deleted: !!a.deleted, updated_at: a.updated_at }));
-          if (up.length) {
-            const { error } = await sb.from('alarms').upsert(up, { onConflict: 'id' });
-            if (error) throw error;
-          }
-        }
+        if (!(await pullChanged('alarms', 'id,text,due_at,done_at,deleted,updated_at', uid, H.mergeAlarms))) noAlarmsTable = true;
+        else await pushChanged('alarms', H.state.alarms,
+          a => ({ id: a.id, user_id: uid, text: a.text, due_at: a.due_at, done_at: a.done_at, deleted: !!a.deleted, updated_at: a.updated_at }), H.saveAlarms);
       }
 
       // 6) Money: expenses and the monthly budget, newer side wins, both ways.
       if (!noMoneyTables) {
-        const rows = [];
-        for (let from = 0; ; from += 1000) {   // in pages: the server returns at most 1000 rows at a time
-          const { data, error } = await sb.from('expenses').select('id,amount,category,note,spent_on,deleted,updated_at')
-            .order('id', { ascending: true }).range(from, from + 999);
-          if (error && missingTable(error)) { noMoneyTables = true; break; }
-          if (error) throw error;
-          rows.push(...data);
-          if (data.length < 1000) break;
-        }
-        if (!noMoneyTables) {
-          await H.mergeExpenses(rows);
-          const remote = Object.fromEntries(rows.map(r => [r.id, iso(r.updated_at)]));
-          const up = H.state.expenses.filter(e => !remote[e.id] || e.updated_at > remote[e.id])
-            .map(e => ({ id: e.id, user_id: uid, amount: e.amount, category: e.category, note: e.note, spent_on: e.spent_on, deleted: !!e.deleted, updated_at: e.updated_at }));
-          for (let i = 0; i < up.length; i += PAGE) {
-            const { error } = await sb.from('expenses').upsert(up.slice(i, i + PAGE), { onConflict: 'id' });
-            if (error) throw error;
-          }
+        if (!(await pullChanged('expenses', 'id,amount,category,note,spent_on,deleted,updated_at', uid, H.mergeExpenses))) noMoneyTables = true;
+        else {
+          await pushChanged('expenses', H.state.expenses,
+            e => ({ id: e.id, user_id: uid, amount: e.amount, category: e.category, note: e.note, spent_on: e.spent_on, deleted: !!e.deleted, updated_at: e.updated_at }), H.saveExpenses);
           const { data: bRows, error: bErr } = await sb.from('money_budget').select('monthly,updated_at');
           if (bErr && !missingTable(bErr)) throw bErr;
           if (!bErr) {
@@ -278,12 +284,13 @@
   // Supabase checks the password against its stored bcrypt hash and only then issues a session.
   async function signIn(e) {
     if (e) e.preventDefault();
-    const c = credentials(); if (!c) return;
+    const c = credentials(); if (!c) return false;
     ui.go.disabled = ui.create.disabled = true;
     const { error } = await sb.auth.signInWithPassword({ email: c.username + DOMAIN, password: c.password });
     ui.go.disabled = ui.create.disabled = false;
-    if (error) return H.toast(friendly(error));
+    if (error) { H.toast(friendly(error)); return false; }
     ui.password.value = '';
+    return true;
   }
 
   async function createAccount() {
@@ -292,7 +299,7 @@
     const { error } = await sb.rpc('register_user', { p_username: c.username, p_password: c.password });
     ui.go.disabled = ui.create.disabled = false;
     if (error) return H.toast(friendly(error));
-    await signIn();
+    if (await signIn() && window.HustlAccount) window.HustlAccount.created(c.password);   // show the recovery code
   }
 
   /* ---------------- Live updates ---------------- */
@@ -447,7 +454,7 @@
   }
 
   window.HustlSync = {
-    syncNow,
+    syncNow, dropPush, stopLive, friendly, DOMAIN, usernameOf,
     get client() { return sb; },
     get session() { return session; },
     get pending() { return outbox.size; },

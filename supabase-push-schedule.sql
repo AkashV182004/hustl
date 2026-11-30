@@ -13,3 +13,8 @@ select cron.schedule(
        body := '{"type":"due"}'::jsonb,
        timeout_milliseconds := 20000) $$
 );
+
+-- The scheduler writes a log line for every run and never deletes them (about 1.4 MB a day at this pace),
+-- so once a day drop the lines older than 2 days.
+select cron.schedule('hustl-clean-timer-log', '23 3 * * *',
+  $$ delete from cron.job_run_details where start_time < now() - interval '2 days' $$);

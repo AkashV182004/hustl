@@ -94,11 +94,15 @@ for (const combo of [
   ok(await page.locator('#screen-tasks').isVisible(), 'unlocks straight into the to-do list');
 
   // --- Leaving the app with "Immediately" locks it again
+  await page.evaluate(() => { document.querySelector('#codeText').textContent = 'SECRET'; document.querySelector('#codeDlg').showModal(); });   // a pop-up is open
   await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
   ok((await page.locator('html').getAttribute('class') || '').includes('locked'), 'leaving the app locks it immediately');
+  ok(!(await page.locator('#codeDlg').isVisible()) && !(await page.locator('#codeText').isVisible()), 'an open pop-up is hidden too');
   await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
   await page.waitForFunction(() => !document.documentElement.classList.contains('locked'), null, { timeout: 5000 }).catch(() => {});
   ok(!(await page.locator('html').getAttribute('class') || '').includes('locked'), 'coming back asks for the fingerprint and unlocks');
+  ok(await page.locator('#codeDlg').isVisible() && await page.locator('#codeText').textContent() === 'SECRET', 'and a recovery code being shown comes back');
+  await page.click('#codeDone');
 
   // --- Turning the lock off needs verification too
   await page.click('.radio-key[data-screen="settings"]');

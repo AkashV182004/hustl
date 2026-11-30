@@ -92,7 +92,7 @@ ok((await page.locator('#moneyList .ml-item', { hasText: 'Lunch' }).textContent(
   && await text(page, '#moneyFormTitle') === 'Add an expense', 'saving changes it (₹300, Fun) and the form goes back to adding');
 const n = await page.locator('#moneyList .ml-item').count();
 await page.locator('#moneyList .ml-item', { hasText: 'Big shop' }).locator('.ml-del').click();
-ok(await page.locator('#moneyList .ml-item').count() === n - 1 && await text(page, '#moneyTotal') === '₹1,25,330', 'delete removes it from the list and the total');
+ok(await until(page, n => document.querySelectorAll('#moneyList .ml-item').length === n - 1, n) && await text(page, '#moneyTotal') === '₹1,25,330', 'delete removes it from the list and the total');
 await page.locator('.toast', { hasText: 'Deleted' }).getByRole('button', { name: 'Undo' }).click();
 ok(await until(page, n => document.querySelectorAll('#moneyList .ml-item').length === n, n) && await text(page, '#moneyTotal') === '₹1,26,580.50', 'Undo brings it back');
 

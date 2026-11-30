@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.12.0';
+  const APP_VERSION = '2.13.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -22,7 +22,7 @@
 
   /* ---------------- Storage: IndexedDB with localStorage fallback ---------------- */
   const store = (() => {
-    let db = null;
+    let db = null, wiped = false;
     const LS = 'hustl:';
     const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
     const lsGet = (k, d) => { try { const v = localStorage.getItem(LS + k); return v == null ? d : JSON.parse(v); } catch { return d; } };
@@ -55,7 +55,7 @@
         return Object.values(lsGet('tasks', {}));
       },
       async putTasks(list) {
-        if (!list.length) return;
+        if (!list.length || wiped) return;
         if (db) {
           const tx = db.transaction('tasks', 'readwrite');
           list.forEach(t => tx.objectStore('tasks').put(t));
@@ -64,6 +64,7 @@
         const all = lsGet('tasks', {}); list.forEach(t => { all[t.id] = t; }); lsSet('tasks', all);
       },
       async replaceTasks(list) {
+        if (wiped) return;
         if (db) {
           const tx = db.transaction('tasks', 'readwrite'), s = tx.objectStore('tasks');
           s.clear(); list.forEach(t => s.put(t));
@@ -76,11 +77,22 @@
         return lsGet('kv:' + key, fallback);
       },
       async set(key, val) {
+        if (wiped) return;
         if (db) return req(os('kv', 'readwrite').put(val, key));
         lsSet('kv:' + key, val);
       },
       // raw access for sync/chat modules
       os: name => (db ? os(name, 'readwrite') : null),
+      // Deleting the account: forget everything on this device, and ignore late writes until the page reloads.
+      async wipe() {
+        wiped = true;
+        if (db) {
+          const tx = db.transaction(['tasks', 'kv', 'messages'], 'readwrite');
+          ['tasks', 'kv', 'messages'].forEach(n => tx.objectStore(n).clear());
+          await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+        }
+        try { Object.keys(localStorage).filter(k => k.startsWith('hustl')).forEach(k => localStorage.removeItem(k)); } catch {}
+      },
     };
   })();
 
@@ -147,6 +159,23 @@
     await store.putTasks([t]);
     emit('tasks', [t]);
     return t;
+  }
+
+  // Fix a task's words, or change it between "just today" and daily.
+  async function editTask(id, { text, daily }) {
+    const t = state.tasks.find(x => x.id === id && !x.deleted);
+    if (!t) return { error: 'That task is gone.' };
+    text = String(text || '').trim().slice(0, 500);
+    if (!text) return { error: 'Write something, or close this and tap ✕ to remove the task.' };
+    if (daily !== undefined && !!daily !== !!t.daily) {
+      if (!isDone(t)) t.done_at = null;        // a daily task ticked on an earlier day isn't done today
+      t.daily = !!daily;
+      t.day = t.daily ? null : dayKey();
+    }
+    t.text = text; t.updated_at = nowISO();
+    await store.putTasks([t]);
+    emit('tasks', [t]);
+    return { task: t };
   }
 
   async function toggleTask(id) {
@@ -221,12 +250,18 @@
   const saveAlarms = () => store.set('alarms', state.alarms);
   const saveRung = () => store.set('alarmsRung', [...rung].slice(-300));
 
-  async function addAlarm(text, due) {
+  function checkAlarm(text, due) {
     text = String(text || '').trim().replace(/\s+/g, ' ').slice(0, 200);
     const at = due instanceof Date ? due : new Date(due);
     if (!text) return { error: 'What should we remind you about?' };
     if (isNaN(at)) return { error: 'Pick a date and time.' };
     if (at.getTime() < Date.now() - 30 * 1000) return { error: 'That time has already passed. Pick a time in the future.' };
+    return { text, at };
+  }
+  async function addAlarm(textIn, due) {
+    const c = checkAlarm(textIn, due);
+    if (c.error) return c;
+    const { text, at } = c;
     if (liveAlarms().filter(a => !a.done_at).length >= ALARM_MAX) return { error: `You can have up to ${ALARM_MAX} alarms set.` };
     const ts = nowISO();
     const a = { id: uuid(), text, due_at: at.toISOString(), done_at: null, deleted: false, updated_at: ts, announce: true };
@@ -247,14 +282,28 @@
     renderAlarms(); scheduleAlarms();
     return a;
   }
+  // Change a reminder's text and time. A finished one comes back when it gets a new time.
+  async function editAlarm(id, textIn, due) {
+    const a = state.alarms.find(x => x.id === id && !x.deleted);
+    if (!a) return { error: 'That reminder is gone.' };
+    const at = due instanceof Date ? due : new Date(due);
+    const sameTime = !isNaN(at) && Math.floor(at / 60000) === Math.floor(Date.parse(a.due_at) / 60000);   // the box has no seconds
+    const c = checkAlarm(textIn, sameTime ? new Date(Math.max(Date.now(), Date.parse(a.due_at))) : at);   // only fixing the words of an old one is fine
+    if (c.error) return c;
+    if (!sameTime && a.done_at && liveAlarms().filter(x => !x.done_at).length >= ALARM_MAX) return { error: `You can have up to ${ALARM_MAX} alarms set.` };
+    return { alarm: await changeAlarm(id, sameTime ? { text: c.text } : { text: c.text, due_at: c.at.toISOString(), done_at: null }) };
+  }
   const completeAlarm = id => changeAlarm(id, { done_at: nowISO() });
   const deleteAlarm = id => changeAlarm(id, { deleted: true });
   const snoozeAlarm = (id, minutes = SNOOZE_MIN) => changeAlarm(id, { done_at: null, due_at: new Date(Date.now() + minutes * 60000).toISOString() });
 
-  /** Alarms from another device: last write wins by updated_at. */
-  async function mergeAlarms(rows = []) {
+  // Rows that came from the server get `synced` = their updated_at; a row whose synced differs still has to be uploaded.
+  const markSynced = (local, at) => { if (local.updated_at !== at || local.synced === at) return false; local.synced = at; return true; };
+
+  /** Alarms from the server (or a backup): last write wins by updated_at. */
+  async function mergeAlarms(rows = [], { server = false } = {}) {
     const byId = new Map(state.alarms.map(a => [a.id, a]));
-    let changed = false;
+    let changed = false, marked = false;
     const arrived = [];
     for (const r of rows) {
       if (!r || typeof r.id !== 'string' || typeof r.text !== 'string' || !r.due_at || !r.updated_at) continue;
@@ -266,7 +315,9 @@
         if (!clean.done_at && !clean.deleted && Date.parse(clean.due_at) > Date.now() && Date.now() - Date.parse(clean.updated_at) < RECENT_MS) arrived.push(clean);
       }
       else if (clean.updated_at > local.updated_at) { Object.assign(local, clean); changed = true; }
+      if (server && markSynced(byId.get(clean.id), clean.updated_at)) marked = true;
     }
+    if (marked && !changed) await saveAlarms();
     if (changed) {
       await saveAlarms();
       // a reminder dismissed on another device stops ringing here too
@@ -325,10 +376,10 @@
   }
   const deleteExpense = id => changeExpense(id, { deleted: true });
   const restoreExpense = id => changeExpense(id, { deleted: false });
-  /** Expenses from another device (or a backup): last write wins by updated_at. */
-  async function mergeExpenses(rows = []) {
+  /** Expenses from the server (or a backup): last write wins by updated_at. */
+  async function mergeExpenses(rows = [], { server = false } = {}) {
     const byId = new Map(state.expenses.map(e => [e.id, e]));
-    let changed = false;
+    let changed = false, marked = false;
     for (const r of rows) {
       if (!r || typeof r.id !== 'string' || !r.updated_at) continue;
       const a = money(r.amount), day = String(r.spent_on || '').slice(0, 10);
@@ -338,8 +389,10 @@
       const local = byId.get(clean.id);
       if (!local) { state.expenses.push(clean); byId.set(clean.id, clean); changed = true; }
       else if (clean.updated_at > local.updated_at) { Object.assign(local, clean); changed = true; }
+      if (server && markSynced(byId.get(clean.id), clean.updated_at)) marked = true;
     }
-    if (changed) { await saveExpenses(); emit('expenses-merged', null); }
+    if (changed || marked) await saveExpenses();
+    if (changed) emit('expenses-merged', null);
     return changed;
   }
   async function setBudget(monthly) {
@@ -359,6 +412,26 @@
     await saveBudget();
     emit('budget-merged', null);
     return true;
+  }
+
+  // Reminders and spending are private to one account. When a different account signs in on this device they are put
+  // away under the old account (nothing is lost) and the new account starts with its own.
+  async function useAccount(uid) {
+    const owner = (await store.get('privateOwner', null)) || (await store.get('syncOwner', null));
+    if (owner === uid) { if (!(await store.get('privateOwner', null))) await store.set('privateOwner', uid); return false; }
+    if (owner) {
+      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, budget: state.budget });
+      const mine = await store.get('stash:' + uid, null) || {};
+      state.alarms = Array.isArray(mine.alarms) ? mine.alarms : [];
+      state.expenses = Array.isArray(mine.expenses) ? mine.expenses : [];
+      state.budget = mine.budget && typeof mine.budget.monthly === 'number' ? mine.budget : { monthly: 0, updated_at: null };
+      await Promise.all([saveAlarms(), saveExpenses(), saveBudget()]);
+      if (ringing) closeAlarm();
+      renderAlarms(); scheduleAlarms();
+      emit('expenses-merged', null);
+    }
+    await store.set('privateOwner', uid);
+    return !!owner;
   }
 
   // Check for due alarms now, then again when the next one is due (at least every minute).
@@ -476,13 +549,14 @@
       li.className = 'alarm' + (a.done_at ? ' done' : '') + (due ? ' due' : '');
       li.dataset.id = a.id;
       li.innerHTML = `<svg class="alarm-ico" viewBox="0 0 24 24" aria-hidden="true">${ICON_BELL}</svg>
-        <span class="alarm-main"><b></b><time></time></span>
+        <span class="alarm-main" role="button" tabindex="0" title="Tap to edit"><b></b><time></time></span>
         <button class="task-del" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>`;
       $('b', li).textContent = a.text;
       const t = $('time', li);
       t.dateTime = a.due_at;
       t.textContent = a.done_at ? `Done · ${fmtAlarmTime(a.due_at)}` : `${fmtAlarmTime(a.due_at)} · ${due ? 'overdue' : relAlarm(a.due_at)}`;
       $('.task-del', li).setAttribute('aria-label', 'Delete reminder: ' + a.text);
+      $('.alarm-main', li).setAttribute('aria-label', `Edit reminder: ${a.text}, ${t.textContent}`);
       return li;
     }));
     // date & time box: never in the past, and suggest the next whole hour
@@ -668,6 +742,9 @@
       <button class="task-prio" type="button" aria-pressed="${t.priority ? 'true' : 'false'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${SVG_BOLT}"/></svg></button>
       <button class="task-del" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>`;
     $('.task-text span', li).textContent = t.text; // textContent: never interpreted as HTML
+    const words = $('.task-text', li);
+    words.tabIndex = 0; words.setAttribute('role', 'button'); words.title = 'Tap to edit';
+    words.setAttribute('aria-label', 'Edit: ' + t.text);
     if (t.daily) {
       const tag = document.createElement('span');
       tag.className = 'daily-tag'; tag.textContent = '↻ Daily'; tag.title = 'Comes back every day';
@@ -1106,10 +1183,52 @@
         if (reducedMotion()) { render(); return; }
         li.classList.add('leaving');
         setTimeout(render, 430);
-      }
+      } else if (e.target.closest('.task-text')) openTaskEdit(id);
     };
     els.list.addEventListener('click', onListClick);
     els.prioList.addEventListener('click', onListClick);
+    // Enter or Space on a task's or reminder's words opens it, like a button
+    const keyOpens = (sel) => e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches(sel)) { e.preventDefault(); e.target.click(); } };
+    els.list.addEventListener('keydown', keyOpens('.task-text'));
+    els.prioList.addEventListener('keydown', keyOpens('.task-text'));
+    els.alarmList.addEventListener('keydown', keyOpens('.alarm-main'));
+
+    // Editing a task
+    const te = { dlg: $('#taskEditDlg'), form: $('#taskEditForm'), text: $('#taskEditText'), msg: $('#taskEditMsg'), kinds: $$('#taskEditForm [data-edit-kind]') };
+    let teId = null, teDaily = false;
+    const teKind = d => { teDaily = d; te.kinds.forEach(b => b.setAttribute('aria-checked', String((b.dataset.editKind === 'daily') === d))); };
+    const openTaskEdit = id => {
+      const t = state.tasks.find(x => x.id === id && !x.deleted);
+      if (!t) return;
+      teId = id; te.text.value = t.text; te.msg.textContent = ''; teKind(!!t.daily);
+      te.dlg.showModal();
+    };
+    te.kinds.forEach(b => b.addEventListener('click', () => teKind(b.dataset.editKind === 'daily')));
+    te.text.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); te.form.requestSubmit(); } });
+    $('#taskEditCancel').addEventListener('click', () => te.dlg.close());
+    te.form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const r = await editTask(teId, { text: te.text.value.replace(/\s*\n\s*/g, ' '), daily: teDaily });
+      if (r.error) { te.msg.textContent = r.error; te.text.focus(); return; }
+      te.dlg.close(); render(); toast('Saved ✓');
+    });
+
+    // Editing a reminder
+    const ae = { dlg: $('#alarmEditDlg'), form: $('#alarmEditForm'), text: $('#alarmEditText'), at: $('#alarmEditAt'), msg: $('#alarmEditMsg') };
+    let aeId = null;
+    const openAlarmEdit = id => {
+      const a = state.alarms.find(x => x.id === id && !x.deleted);
+      if (!a) return;
+      aeId = id; ae.text.value = a.text; ae.at.value = localInputValue(new Date(a.due_at)); ae.msg.textContent = '';
+      ae.dlg.showModal();
+    };
+    $('#alarmEditCancel').addEventListener('click', () => ae.dlg.close());
+    ae.form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const r = await editAlarm(aeId, ae.text.value, ae.at.value);
+      if (r.error) { ae.msg.textContent = r.error; return; }
+      ae.dlg.close(); toast(r.alarm.done_at ? 'Saved ✓' : `⏰ Saved: ${fmtAlarmTime(r.alarm.due_at)}`);
+    });
 
     // Notes & Ideas / Important Reminders: save shortly after typing stops, and straight away on leaving the box.
     for (const [kind, el, saved] of [['notes', els.notesText, els.notesSaved], ['reminders', els.remindText, els.remindSaved]]) {
@@ -1142,6 +1261,7 @@
     els.alarmList.addEventListener('click', async e => {
       const li = e.target.closest('.alarm');
       if (li && e.target.closest('.task-del')) { await deleteAlarm(li.dataset.id); toast('Reminder deleted'); }
+      else if (li && e.target.closest('.alarm-main')) openAlarmEdit(li.dataset.id);
     });
     els.alarmDone.addEventListener('click', async () => { const id = ringing; closeAlarm(); if (id) await completeAlarm(id); });
     els.alarmSnooze.addEventListener('click', async () => {
@@ -1247,7 +1367,7 @@
 
   /* Public API for sync.js / chat.js (and debugging). */
   window.Hustl = {
-    version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, deleteAlarm, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
+    version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, deleteAlarm, editTask, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
     EXPENSE_CATS, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount,
     on: fn => { listeners.add(fn); return () => listeners.delete(fn); },

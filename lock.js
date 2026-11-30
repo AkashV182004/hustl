@@ -26,8 +26,14 @@
     toggle: $('#lockToggle'), note: $('#lockNote'), after: Array.from(document.querySelectorAll('[data-lock-after]')),
   };
 
+  // Open pop-ups would sit on top of the lock screen: put them away, and bring back the ones worth keeping
+  // (a recovery code is shown only once; a ringing reminder; something being edited).
+  const KEEP_OPEN = ['codeDlg', 'alarmDlg', 'taskEditDlg', 'alarmEditDlg', 'budgetDlg'];
+  let putAway = [];
   function setLocked(on) {
     root.classList.toggle('locked', on);
+    if (on) document.querySelectorAll('dialog[open]').forEach(d => { d.close(); if (KEEP_OPEN.includes(d.id)) putAway.push(d); });
+    else { putAway.forEach(d => { if (!d.open) d.showModal(); }); putAway = []; }
     els.app.inert = on;
     if (on) setTimeout(() => els.unlock.focus(), 50);
   }

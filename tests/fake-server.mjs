@@ -28,6 +28,13 @@ export function createFakeServer() {
         : op === 'is' ? (row[col] ?? null) === val
           : op === 'gt' ? new Date(row[col]) > new Date(val) : true);
 
+  // "changed since" queries, like the server: filtered, oldest change first, limited. Rows sent are counted (api.rowsSent).
+  const changed = (table, rows, p) => {
+    const out = rows.filter(r => match(r, p.filters || [])).sort((a, b) => a.server_updated_at.localeCompare(b.server_updated_at)).slice(0, p.limit || 1000);
+    api.rowsSent[table] = (api.rowsSent[table] || 0) + out.length;
+    return out;
+  };
+
   function newProfile(uid) {
     let handle;
     do { handle = `${pick(ADJ)}-${pick(NOUN)}-${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`; }
@@ -48,6 +55,36 @@ export function createFakeServer() {
       db.users.set(email, user); newProfile(user.id);
       db.profiles.get(user.id).display_name = u;
       return { data: null };
+    }
+    // account_* functions (supabase.sql; tests/sql.mjs checks the real rules). Off unless a test sets fake.accounts.
+    if (api.accounts && op === 'rpc' && p.fn.startsWith('account_')) {
+      api.calls.push(p.fn);
+      const a = p.args, me = [...db.users.values()].find(u => u.id === p.uid);
+      const newCode = u => { u.code = [0, 1, 2, 3].map(() => Array.from({ length: 5 }, () => pick([...'0123456789ABCDEFGHJKMNPQRSTVWXYZ'])).join('')).join('-'); u.code_made = tick(); return u.code; };
+      if (p.fn === 'account_reset_password') {
+        const u = db.users.get(String(a.p_username) + '@hustl.invalid');
+        const norm = c => String(c || '').toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+        if (!u || !u.code || norm(u.code) !== norm(a.p_code)) return { data: { ok: false, error: 'wrong_code' } };
+        u.password = a.p_new;
+        return { data: { ok: true, code: newCode(u) } };
+      }
+      if (!me) return { error: { message: 'not signed in' } };
+      if (p.fn === 'account_code_made') return { data: me.code_made ? pg(me.code_made) : null };
+      if ((me.fails || 0) >= 5) return { data: { ok: false, error: 'wait' } };
+      if ((a.p_password ?? a.p_current) !== me.password) { me.fails = (me.fails || 0) + 1; return { data: { ok: false, error: 'wrong_password' } }; }
+      me.fails = 0;
+      if (p.fn === 'account_make_code') return { data: { ok: true, code: newCode(me) } };
+      if (p.fn === 'account_change_password') { me.password = a.p_new; return { data: { ok: true } }; }
+      const files = [...db.files.keys()].filter(n => n.split('/')[0] === me.id);
+      if (p.fn === 'account_delete_check') return { data: { ok: true, files } };
+      if (p.fn === 'account_delete') {
+        if (files.length) return { data: { ok: false, error: 'files_left' } };
+        db.users.delete(me.email); db.profiles.delete(me.id); db.budgets.delete(me.id);
+        for (const t of ['tasks', 'log', 'notes', 'alarms', 'expenses']) for (const [k, r] of db[t]) if (r.user_id === me.id) db[t].delete(k);
+        db.messages = db.messages.filter(m => m.sender_id !== me.id && m.recipient_id !== me.id);
+        db.follows = db.follows.filter(x => x.follower_id !== me.id && x.followee_id !== me.id);
+        return { data: { ok: true } };
+      }
     }
     if (op === 'password') {
       const u = db.users.get(p.email);
@@ -138,14 +175,14 @@ export function createFakeServer() {
     // Reminder alarms (supabase.sql "alarms" table)
     if (table === 'alarms') {
       if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.alarms' in the schema cache" } };
-      if (p.op === 'select') return { data: [...db.alarms.values()].filter(r => r.user_id === uid).map(r => ({ ...r, due_at: pg(r.due_at), done_at: pg(r.done_at), updated_at: pg(r.updated_at) })) };
+      if (p.op === 'select') return { data: changed('alarms', [...db.alarms.values()].filter(r => r.user_id === uid), p).map(r => ({ ...r, due_at: pg(r.due_at), done_at: pg(r.done_at), updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
       if (p.op === 'upsert') {
         for (const r of p.rows) {
           const ex = db.alarms.get(r.id);
           if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
           if (!r.text || r.text.length > 200) return { error: { code: '23514', message: 'check constraint' } };
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;   // last write wins
-          db.alarms.set(r.id, { ...r });
+          db.alarms.set(r.id, { ...r, server_updated_at: tick() });
           emit('alarms', 'UPDATE', db.alarms.get(r.id));
         }
         return { data: null };
@@ -155,9 +192,8 @@ export function createFakeServer() {
     if (table === 'expenses') {
       if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.expenses' in the schema cache" } };
       if (p.op === 'select') {
-        const all = [...db.expenses.values()].filter(r => r.user_id === uid).sort((x, y) => (x.id < y.id ? -1 : 1))
-          .map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at) }));
-        return { data: p.range ? all.slice(p.range[0], p.range[1] + 1).slice(0, 1000) : all.slice(0, 1000) };   // like the server: 1000 rows at most
+        return { data: changed('expenses', [...db.expenses.values()].filter(r => r.user_id === uid), p)
+          .map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
       }
       if (p.op === 'upsert') {
         for (const r of [].concat(p.rows)) {
@@ -166,7 +202,7 @@ export function createFakeServer() {
           if (!(r.amount > 0 && r.amount < 10000000) || (r.note || '').length > 200 || !/^\d{4}-\d{2}-\d{2}$/.test(r.spent_on)
             || !['food', 'groceries', 'transport', 'shopping', 'bills', 'fun', 'health', 'study', 'other'].includes(r.category)) return { error: { code: '23514', message: 'check constraint' } };
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;   // last write wins
-          db.expenses.set(r.id, { ...r });
+          db.expenses.set(r.id, { ...r, server_updated_at: tick() });
           emit('expenses', 'UPDATE', db.expenses.get(r.id));
         }
         return { data: null };
@@ -264,6 +300,6 @@ export function createFakeServer() {
 
   // Test helper: a profile with no account behind it (for filling up follow lists).
   const addPerson = () => { const id = randomUUID(); newProfile(id); return id; };
-  const api = { db, handle, addPerson, down: false, oldSchema: false, subscribe: fn => { subscribers.add(fn); return () => subscribers.delete(fn); } };
+  const api = { db, handle, accounts: false, rowsSent: {}, calls: [], addPerson, down: false, oldSchema: false, subscribe: fn => { subscribers.add(fn); return () => subscribers.delete(fn); } };
   return api;
 }
