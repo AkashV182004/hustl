@@ -40,9 +40,24 @@ ok(await fits(page, '#codeDlg'), 'it fits the phone screen');
 await shot(page, 'phone-android-code.png');
 await page.keyboard.press('Escape');
 ok(await page.locator('#codeDlg').isVisible(), 'it can’t be dismissed by accident');
+await page.goBack(); await page.waitForTimeout(300);
+ok(await page.locator('#codeDlg').isVisible() && await text(page, '#codeText') === code, 'nor with the phone’s Back button');
 await page.click('#codeCopy');
 ok(await until(page, () => document.querySelector('#codeCopy').textContent === 'Copied ✓') && await page.evaluate(() => navigator.clipboard.readText()) === code, 'Copy copies it');
 await page.click('#codeDone');
+await page.waitForTimeout(200);
+ok(!(await page.locator('#codeDlg').isVisible()), '"I’ve saved it" closes it');
+for (let i = 0; i < 6; i++) {   // one pop-up closing while the next opens
+  await page.evaluate(() => { const a = document.querySelector('#pwDlg'), b = document.querySelector('#budgetDlg'); a.showModal(); a.close(); b.showModal(); });
+  await page.waitForTimeout(250);
+  if (!(await page.locator('#budgetDlg').isVisible())) { ok(false, 'a pop-up opened right after another closes stays open'); break; }
+  await page.evaluate(() => document.querySelector('#budgetDlg').close()); await page.waitForTimeout(250);
+  if (i === 5) ok(true, 'a pop-up opened right after another closes stays open');
+}
+await page.evaluate(() => document.querySelector('#budgetDlg').showModal()); await page.waitForTimeout(700);
+await page.goBack(); await page.waitForTimeout(250);
+ok(!(await page.locator('#budgetDlg').isVisible()), 'Back still closes ordinary pop-ups');
+await page.click('.radio-key[data-screen="settings"]');
 ok(await until(page, () => !document.querySelector('#secBox').hidden) && (await text(page, '#codeText')) === '', 'and it isn’t kept on the device afterwards');
 await page.evaluate(() => window.HustlAccount.refresh());
 ok(await until(page, () => document.querySelector('#codeStatus').textContent.startsWith('You have a recovery code')) && await text(page, '#secCode') === 'Make a new code', 'Settings says you have one');

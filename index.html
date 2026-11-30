@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.14.0">
+  <link rel="stylesheet" href="styles.css?v=2.15.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -399,7 +399,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/></svg>
             </button>
           </form>
-          <p class="note ai-privacy">Hustl AI uses Google Gemini: your messages, photos and lists are sent to Google to answer. It can make mistakes, so check what it changes. <button class="linkish" type="button" id="aiClear">Clear chat</button></p>
+          <p class="note ai-privacy">Hustl AI uses Google Gemini: your messages, photos, lists and Money totals are sent to Google to answer. It can make mistakes, so check what it changes. <button class="linkish" type="button" id="aiClear">Clear chat</button></p>
         </div>
       </section>
 
@@ -424,6 +424,12 @@
           <p class="money-total" id="moneyTotal">₹0</p>
           <div class="money-bar" id="moneyBar" hidden><span id="moneyBarFill"></span></div>
           <p class="money-budget-line" id="moneyBudgetLine" hidden></p>
+          <div class="money-balance" id="moneyBalance" hidden>
+            <div><span>Came in</span><b id="moneyIn">₹0</b></div>
+            <div><span>Spent</span><b id="moneyOut">₹0</b></div>
+            <div class="left"><span id="moneyLeftLabel">Left</span><b id="moneyLeft">₹0</b></div>
+          </div>
+          <p class="money-coming" id="moneyComing" hidden></p>
           <div class="money-stats">
             <div><b id="moneyToday">₹0</b><span id="moneyTodayLabel">Today</span></div>
             <div><b id="moneyAvg">₹0</b><span>Per day</span></div>
@@ -434,6 +440,10 @@
 
         <form class="panel money-add" id="moneyForm" novalidate>
           <h3 id="moneyFormTitle">Add an expense</h3>
+          <div class="segmented wide two" id="moneyKind" role="radiogroup" aria-label="Expense or income">
+            <button class="dial-btn" type="button" role="radio" data-money-kind="expense" aria-checked="true">Expense</button>
+            <button class="dial-btn" type="button" role="radio" data-money-kind="income" aria-checked="false">Income</button>
+          </div>
           <label class="sr-only" for="moneyAmount">Amount in rupees</label>
           <div class="money-amount"><span aria-hidden="true">₹</span><input id="moneyAmount" class="field" type="text" inputmode="decimal" autocomplete="off" maxlength="14" placeholder="0" enterkeyhint="done"></div>
           <div class="money-cats" id="moneyCats" role="radiogroup" aria-label="Category"></div>
@@ -442,9 +452,17 @@
             <input id="moneyNote" class="field" type="text" maxlength="200" autocomplete="off" placeholder="What was it? (optional)">
             <label class="sr-only" for="moneyDate">Date</label>
             <input id="moneyDate" class="field money-date" type="date">
+            <label class="sr-only" for="moneyRepeat">Repeat</label>
+            <select id="moneyRepeat" class="field money-repeat">
+              <option value="">No repeat</option>
+              <option value="week">↻ Every week</option>
+              <option value="month">↻ Every month</option>
+              <option value="year">↻ Every year</option>
+            </select>
           </div>
           <p class="dlg-msg" id="moneyMsg" role="alert"></p>
           <div class="row end">
+            <button class="btn ghost" type="button" id="moneyScan">🧾 Scan a bill</button>
             <button class="btn ghost" type="button" id="moneyCancel" hidden>Cancel</button>
             <button class="btn" type="submit" id="moneySave">Add expense</button>
           </div>
@@ -455,8 +473,14 @@
           <ul class="money-breakdown" id="moneyBreakdown"></ul>
         </div>
 
+        <div class="panel" id="repeatsPanel" hidden>
+          <h3>Repeating</h3>
+          <ul class="money-list" id="repeatsList"></ul>
+          <p class="note">Added by itself on its day. Tap one to change it; ✕ stops it.</p>
+        </div>
+
         <div class="panel">
-          <h3>Spending</h3>
+          <h3>Day by day</h3>
           <ol class="money-list" id="moneyList"></ol>
           <p class="note" id="moneyEmpty">Nothing spent in this month yet.</p>
         </div>
@@ -712,7 +736,7 @@
       </div>
     </form>
   </dialog>
-  <dialog class="dlg" id="codeDlg" aria-labelledby="codeTitle">
+  <dialog class="dlg" id="codeDlg" data-keep aria-labelledby="codeTitle">
     <h3 id="codeTitle">Save your recovery code</h3>
     <p class="note">If you forget your password, this code and your username (<b id="codeWho"></b>) are the only way back in. It’s shown once, so write it down or keep it somewhere safe. Don’t share it.</p>
     <p class="code-box" id="codeText"></p>
@@ -767,6 +791,32 @@
       <div class="row end">
         <button class="btn ghost" type="button" data-acct-close>Keep my account</button>
         <button class="btn danger" type="submit" id="delGo">Delete account</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Money: a repeating entry -->
+  <dialog class="dlg" id="repeatDlg" aria-labelledby="repeatTitle">
+    <form id="repeatForm" novalidate>
+      <h3 id="repeatTitle">Repeating expense</h3>
+      <label class="sr-only" for="repeatAmount">Amount in rupees</label>
+      <div class="money-amount"><span aria-hidden="true">₹</span><input id="repeatAmount" class="field" type="text" inputmode="decimal" autocomplete="off" maxlength="14"></div>
+      <label class="field-label" for="repeatCat">Category</label>
+      <select id="repeatCat" class="field"></select>
+      <label class="field-label" for="repeatNote">Note</label>
+      <input id="repeatNote" class="field" type="text" maxlength="200" autocomplete="off">
+      <label class="field-label" for="repeatEvery">How often</label>
+      <select id="repeatEvery" class="field">
+        <option value="week">Every week</option>
+        <option value="month">Every month</option>
+        <option value="year">Every year</option>
+      </select>
+      <label class="field-label" for="repeatDate">Next one on</label>
+      <input id="repeatDate" class="field" type="date">
+      <p class="dlg-msg" id="repeatMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="repeatCancel">Cancel</button>
+        <button class="btn" type="submit">Save</button>
       </div>
     </form>
   </dialog>
@@ -831,16 +881,16 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.14.0"></script>
+  <script src="config.js?v=2.15.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.14.0" defer></script>
-  <script src="sync.js?v=2.14.0" defer></script>
-  <script src="chat.js?v=2.14.0" defer></script>
-  <script src="ai.js?v=2.14.0" defer></script>
-  <script src="money.js?v=2.14.0" defer></script>
-  <script src="account.js?v=2.14.0" defer></script>
-  <script src="summary.js?v=2.14.0" defer></script>
-  <script src="search.js?v=2.14.0" defer></script>
-  <script src="lock.js?v=2.14.0" defer></script>
+  <script src="app.js?v=2.15.0" defer></script>
+  <script src="sync.js?v=2.15.0" defer></script>
+  <script src="chat.js?v=2.15.0" defer></script>
+  <script src="ai.js?v=2.15.0" defer></script>
+  <script src="money.js?v=2.15.0" defer></script>
+  <script src="account.js?v=2.15.0" defer></script>
+  <script src="summary.js?v=2.15.0" defer></script>
+  <script src="search.js?v=2.15.0" defer></script>
+  <script src="lock.js?v=2.15.0" defer></script>
 </body>
 </html>

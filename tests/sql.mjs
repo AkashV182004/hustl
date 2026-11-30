@@ -248,6 +248,23 @@ await budget(U1, 5, '2026-11-28T09:00:00Z');
 ok(Number((await as(U1, `select monthly from public.money_budget`)).rows[0].monthly) === 20000, 'an older budget arriving late does not overwrite a newer one');
 ok(!!(await budget(U1, -1, '2026-11-28T11:00:00Z')).error, 'a negative budget is refused');
 
+console.log('\n▶ money: income and repeats');
+const IN = '44444444-4444-4444-8444-444444444444', RP = '33333333-4444-4444-8444-444444444444';
+const inc = (uid, id, owner, amount, cat, at) => as(uid, `insert into public.incomes (id, user_id, amount, category, note, spent_on, updated_at) values ($1, $2, $3, $4, 'x', '2026-11-28', $5)
+  on conflict (id) do update set amount = excluded.amount, updated_at = excluded.updated_at`, [id, owner, amount, cat, at]);
+const rep = (uid, id, owner, kind, every, amount, at) => as(uid, `insert into public.money_repeats (id, user_id, kind, amount, category, note, every, starts_on, updated_at) values ($1, $2, $3, $4, 'bills', 'Rent', $5, '2026-12-01', $6)
+  on conflict (id) do update set amount = excluded.amount, updated_at = excluded.updated_at`, [id, owner, kind, amount, every, at]);
+ok(!(await inc(U1, IN, U1, 30000, 'salary', '2026-11-28T10:00:00Z')).error && !(await rep(U1, RP, U1, 'expense', 'month', 8000, '2026-11-28T10:00:00Z')).error, 'you can save income and repeats');
+for (const t of ['incomes', 'money_repeats']) {
+  ok((await as(U2, `select * from public.${t}`)).rows.length === 0 && (await as(null, `select * from public.${t}`)).rows?.length === 0, `nobody else can see your ${t}`);
+  ok((await as(U2, `update public.${t} set amount = 1`)).affected === 0 && (await as(U2, `delete from public.${t}`)).affected === 0, 'or change or delete them');
+}
+ok(!!(await inc(U2, '44444444-4444-4444-8444-444444444445', U1, 5, 'gift', '2026-11-28T10:00:00Z')).error && !!(await rep(U2, '33333333-4444-4444-8444-444444444445', U1, 'expense', 'month', 5, '2026-11-28T10:00:00Z')).error, "or add to someone else's");
+await inc(U1, IN, U1, 1, 'salary', '2026-11-28T09:00:00Z'); await rep(U1, RP, U1, 'expense', 'month', 1, '2026-11-28T09:00:00Z');
+ok(Number((await as(U1, 'select amount from public.incomes')).rows[0].amount) === 30000 && Number((await as(U1, 'select amount from public.money_repeats')).rows[0].amount) === 8000, 'an older edit arriving late does not overwrite a newer one');
+for (const [a, c] of [[0, 'salary'], [-1, 'salary'], [10000000, 'salary'], [5, 'lottery']]) ok(!!(await inc(U1, '44444444-4444-4444-8444-444444444446', U1, a, c, '2026-11-28T10:00:00Z')).error, `refuses income ${a} / ${c}`);
+for (const [k, e, a] of [['loan', 'month', 5], ['expense', 'hour', 5], ['expense', 'month', 0]]) ok(!!(await rep(U1, '33333333-4444-4444-8444-444444444446', U1, k, e, a, '2026-11-28T10:00:00Z')).error, `refuses a repeat ${k} / ${e} / ${a}`);
+
 console.log('\n▶ account: recovery code, password, deleting');
 await as(null, `select public.register_user('zoe', 'first-pass-1')`);
 const Z = (await db.query(`select id from auth.users where email = 'zoe@hustl.invalid'`)).rows[0].id;
@@ -300,6 +317,8 @@ ok((await one(Z, `select public.account_make_code('third-pass-3')`)).ok, 'and wo
 
 await as(Z, `insert into public.tasks (id, user_id, text, created_at, updated_at) values (gen_random_uuid(), '${Z}', 'x', now(), now())`);
 await as(Z, `insert into public.expenses (id, user_id, amount, category, spent_on, updated_at) values (gen_random_uuid(), '${Z}', 5, 'food', '2026-11-28', now())`);
+await inc(Z, '44444444-4444-4444-8444-444444444447', Z, 5, 'gift', '2026-11-28T10:00:00Z'); await rep(Z, '33333333-4444-4444-8444-444444444447', Z, 'income', 'year', 5, '2026-11-28T10:00:00Z');
+await as(Z, `select public.summary_save(true, '08:00', 'UTC')`);
 await as(Z, `insert into public.money_budget (user_id, monthly, updated_at) values ('${Z}', 5, now())`);
 await alarm(Z, '12121212-1212-4212-8212-121212121212', 'bye', '2026-12-07T19:00:00Z', '2026-11-05T10:00:00Z');
 await db.exec(`insert into storage.objects (bucket_id, name) values ('chat-media', '${Z}/${U1}/a.jpg'), ('chat-media', '${U1}/${Z}/b.jpg');
@@ -312,7 +331,7 @@ await db.exec(`delete from storage.objects where name = '${Z}/${U1}/a.jpg'`);
 const others = (await db.query(`select count(*)::int n from auth.users`)).rows[0].n;
 ok((await one(Z, `select public.account_delete('third-pass-3')`)).ok, 'the account is deleted');
 let left = 0;
-for (const t of ['tasks', 'expenses', 'money_budget', 'alarms', 'notes', 'completion_log', 'push_subscriptions', 'ai_usage', 'account_security']) left += (await db.query(`select count(*)::int n from public.${t} where user_id = '${Z}'`)).rows[0].n;
+for (const t of ['tasks', 'incomes', 'money_repeats', 'summary_prefs', 'expenses', 'money_budget', 'alarms', 'notes', 'completion_log', 'push_subscriptions', 'ai_usage', 'account_security']) left += (await db.query(`select count(*)::int n from public.${t} where user_id = '${Z}'`)).rows[0].n;
 left += (await db.query(`select (select count(*) from public.profiles where id = '${Z}') + (select count(*) from public.follows where '${Z}' in (follower_id, followee_id)) + (select count(*) from auth.identities where user_id = '${Z}') as n`)).rows.reduce((a, r) => a + Number(r.n), 0);
 ok(left === 0, 'with everything that was theirs, in every table');
 ok((await db.query(`select count(*)::int n from auth.users`)).rows[0].n === others - 1, "and nobody else's account is touched");
@@ -416,7 +435,7 @@ await as(U2, `delete from public.follows where follower_id = '${U2}' and followe
 ok((await as(U1, `delete from storage.objects where name = '${U1}/${U2}/a.jpg'`)).affected === 1, 'you can delete your own photo, even after an unfollow');
 
 const pub = (await db.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1`)).rows.map(r => r.tablename);
-ok(['alarms', 'completion_log', 'expenses', 'messages', 'money_budget', 'notes', 'tasks'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
+ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_repeats', 'notes', 'tasks'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

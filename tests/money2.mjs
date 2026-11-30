@@ -1,0 +1,227 @@
+// Money, part 2, on a phone: income and balance, entries that repeat (across months, two devices, edits, deletions),
+// Hustl AI recording money by chat and from a photographed bill, search, backup, separate accounts, an old database.
+// Run: node tests/money2.mjs
+import { chromium, devices } from 'playwright';
+import path from 'node:path';
+import { startServer, checker, device as makeDevice, signIn, shots } from './harness.mjs';
+import { createFakeServer } from './fake-server.mjs';
+
+const { server, base } = await startServer();
+const fake = createFakeServer();
+const db = fake.db;
+const { ok, state } = checker();
+const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+const errors = [];
+const { defaultBrowserType, ...pixel } = devices['Pixel 7'];
+const device = (name, opts = {}) => makeDevice(browser, { name, base, fake, errors, ...pixel, locale: 'en-GB', ...opts });
+const until = (page, fn, arg, ms = 9000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+const text = (page, sel) => page.locator(sel).textContent();
+const toast = (page, t) => until(page, x => [...document.querySelectorAll('.toast')].some(e => e.textContent.includes(x)), t);
+const shot = (page, n) => page.screenshot({ path: path.join(shots, n) });
+const money = page => page.click('.radio-key[data-screen="money"]');
+const clockAt = async (page, d) => { await page.clock.install({ time: d }); await page.reload(); await page.evaluate(() => window.Hustl.ready); };
+const days = (page, note, list = 'expenses') => page.evaluate(([n, l]) => window.Hustl.state[l].filter(e => e.note === n && !e.deleted).map(e => e.spent_on).sort(), [note, list]);
+const fill = async (page, { amount, cat, note = '', date, repeat, kind }) => {
+  if (kind) await page.click(`[data-money-kind="${kind}"]`);
+  await page.fill('#moneyAmount', String(amount));
+  if (cat) await page.click(`.money-cat[data-cat="${cat}"]`);
+  await page.fill('#moneyNote', note);
+  if (repeat !== undefined) await page.selectOption('#moneyRepeat', repeat);
+  if (date) await page.fill('#moneyDate', date);
+  await page.click('#moneySave'); await page.waitForTimeout(150);
+};
+
+const { page } = await device('phone', { colorScheme: 'light' });
+await clockAt(page, new Date(2026, 10, 10, 10, 0, 0));   // Tue 10 Nov 2026
+await money(page);
+
+console.log('\n▶ income and balance');
+ok(await page.locator('#moneyBalance').isHidden(), 'no income yet → no balance row, nothing changes for people who only track spending');
+await fill(page, { amount: 8200, cat: 'shopping', note: 'Shoes' });
+await page.click('[data-money-kind="income"]');
+ok(await text(page, '#moneyFormTitle') === 'Add income' && (await page.locator('.money-cat').allTextContents()).join('|') === '💼 Salary|👛 Pocket money|🏪 Business|🎁 Gift|↩️ Refund|💰 Other' && await page.locator('#moneyScan').isHidden(), '"Income" shows its own categories');
+await page.click('#moneySave');
+ok(await text(page, '#moneyMsg') === 'Enter how much came in.', 'it asks for the amount');
+await fill(page, { amount: '30,000', note: 'November pay' });
+ok(await toast(page, 'Added +₹30,000 · Salary') && await page.locator('#moneyBalance').isVisible(), 'salary of ₹30,000 added');
+ok(await text(page, '#moneyIn') === '₹30,000' && await text(page, '#moneyOut') === '₹8,200' && await text(page, '#moneyLeft') === '₹21,800' && await text(page, '#moneyLeftLabel') === 'Left', 'balance: in ₹30,000, spent ₹8,200, left ₹21,800');
+ok(await text(page, '#moneyTotal') === '₹8,200' && await text(page, '#moneyCount') === '1', 'spending totals don’t count income');
+ok((await page.locator('#moneyList .ml-item.income').textContent()).includes('+₹30,000') && (await text(page, '#moneyList .ml-day')).endsWith('₹8,200'), 'it’s in the list with a +');
+await shot(page, 'phone-android-money-income.png');
+await fill(page, { kind: 'expense', amount: 25000, cat: 'other', note: 'Laptop' });
+ok(await text(page, '#moneyLeft') === '₹3,200' && await text(page, '#moneyLeftLabel') === 'Short by' && await page.getAttribute('#moneyBalance', 'data-state') === 'minus', 'spending more than came in → "Short by"');
+await page.locator('#moneyList .ml-edit', { hasText: 'November pay' }).click();
+ok(await text(page, '#moneyFormTitle') === 'Edit income' && await page.locator('#moneyKind').isHidden() && await page.locator('#moneyRepeat').isHidden(), 'tap it to edit');
+await page.fill('#moneyAmount', '35000'); await page.click('#moneySave'); await page.waitForTimeout(150);
+ok(await text(page, '#moneyIn') === '₹35,000', 'and it changes');
+await page.locator('#moneyList .ml-item', { hasText: 'November pay' }).locator('.ml-del').click();
+ok(await until(page, () => document.querySelector('#moneyBalance').hidden), 'delete removes it');
+await page.locator('.toast', { hasText: 'Deleted' }).getByRole('button', { name: 'Undo' }).click();
+ok(await until(page, () => document.querySelector('#moneyIn').textContent === '₹35,000'), 'Undo brings it back');
+await page.click('#moneyPrev');
+ok(await text(page, '#moneyIn') === '₹0' && await text(page, '#moneyTotal') === '₹0', 'other months are separate');
+await page.click('#moneyNext');
+
+console.log('\n▶ repeating expenses');
+await page.click('[data-money-kind="expense"]');
+await page.selectOption('#moneyRepeat', 'month');
+ok(await text(page, '#moneySave') === 'Add repeat' && await page.getAttribute('#moneyDate', 'max') === '', 'choosing a repeat allows a later start');
+await fill(page, { amount: 8000, cat: 'bills', note: 'Rent', date: '2026-11-01' });
+ok(await toast(page, 'Rent: ₹8,000 every month (first one added)') && (await days(page, 'Rent')).join() === '2026-11-01', 'rent from the 1st: this month’s is added now');
+ok(await page.locator('#repeatsPanel').isVisible() && /Every month · next .*1 Dec/.test(await text(page, '#repeatsList')), 'and it’s listed with its next date');
+await fill(page, { amount: 299, cat: 'bills', note: 'Recharge', date: '2026-11-20', repeat: 'month' });
+ok((await days(page, 'Recharge')).length === 0 && (await text(page, '#moneyComing')).includes('₹299 (Recharge)'), 'a later start waits: "Still to come this month: ₹299"');
+await fill(page, { amount: 100, cat: 'fun', note: 'Cricket', date: '2026-11-10', repeat: 'week' });
+await fill(page, { amount: 50, cat: 'fun', note: 'Month end', date: '2026-11-30', repeat: 'month' });
+await fill(page, { amount: 1499, cat: 'fun', note: 'Yearly app', date: '2026-11-10', repeat: 'year' });
+await fill(page, { kind: 'income', amount: 30000, cat: 'salary', note: 'Pay', date: '2026-11-30', repeat: 'month' });
+ok(await page.locator('#repeatsList .ml-item').count() === 6 && (await page.locator('#repeatsList .ml-item.income').textContent()).includes('+₹30,000'), 'weekly, monthly and yearly; income too');
+await page.locator('#repeatsPanel').scrollIntoViewIfNeeded();
+await shot(page, 'phone-android-money-repeats.png');
+await fill(page, { kind: 'expense', amount: 5, note: 'Too early', date: '2026-10-30', repeat: 'month' });
+ok((await text(page, '#moneyMsg')).includes('this month or later'), 'a repeat can’t start in an earlier month');
+await page.fill('#moneyDate', '2028-01-01'); await page.click('#moneySave');
+ok((await text(page, '#moneyMsg')).includes('within a year'), 'or years away');
+await page.selectOption('#moneyRepeat', '');
+ok(await page.inputValue('#moneyDate') === '2026-11-10', 'going back to "No repeat" puts the date back to today');
+
+console.log('\n▶ as time passes');
+await page.clock.fastForward('14:01:00');   // 11 Nov, 00:01
+for (let i = 0; i < 9; i++) { await page.clock.fastForward('24:00:00'); await page.waitForTimeout(40); }   // → 20 Nov
+ok(await until(page, () => window.Hustl.state.expenses.some(e => e.note === 'Recharge' && e.spent_on === '2026-11-20')), 'on the 20th the recharge adds itself');
+ok((await days(page, 'Cricket')).join() === '2026-11-10,2026-11-17', 'cricket every Tuesday');
+await clockAt(page, new Date(2027, 2, 5, 9, 0, 0));   // not opened until 5 Mar 2027
+ok(await until(page, () => window.Hustl.state.expenses.filter(e => e.note === 'Rent').length === 5), 'not opened for months → everything missed is added');
+ok((await days(page, 'Rent')).join() === '2026-11-01,2026-12-01,2027-01-01,2027-02-01,2027-03-01', 'rent on the 1st of each month');
+ok((await days(page, 'Month end')).join() === '2026-11-30,2026-12-30,2027-01-30,2027-02-28', 'the 30th becomes the 28th in February');
+ok((await days(page, 'Pay', 'incomes')).length === 4 && (await days(page, 'Yearly app')).join() === '2026-11-10' && (await days(page, 'Cricket')).length === 17, 'income too; yearly once; weekly every week');
+await page.reload(); await page.evaluate(() => window.Hustl.ready); await page.waitForTimeout(400);
+ok((await days(page, 'Rent')).length === 5, 'opening again adds nothing twice');
+
+console.log('\n▶ changing and stopping');
+await money(page);
+await page.evaluate(async () => { const e = window.Hustl.state.expenses.find(x => x.note === 'Rent' && x.spent_on === '2027-02-01'); await window.Hustl.changeExpense(e.id, { amount: 7500 }); const d = window.Hustl.state.expenses.find(x => x.note === 'Rent' && x.spent_on === '2027-01-01'); await window.Hustl.deleteExpense(d.id); await window.Hustl.runRepeats(); });
+ok((await days(page, 'Rent')).length === 4 && await page.evaluate(() => window.Hustl.state.expenses.find(x => x.note === 'Rent' && x.spent_on === '2027-02-01').amount) === 7500, 'one changed stays changed; one deleted stays deleted');
+await page.locator('#repeatsList .ml-edit', { hasText: 'Rent' }).click();
+ok(await page.locator('#repeatDlg').isVisible() && await page.inputValue('#repeatAmount') === '8000' && await page.inputValue('#repeatDate') === '2027-04-01' && await page.inputValue('#repeatCat') === 'bills', 'tap a repeat to edit it');
+await shot(page, 'phone-android-money-repeat-edit.png');
+await page.fill('#repeatAmount', '0'); await page.click('#repeatForm [type=submit]');
+ok((await text(page, '#repeatMsg')).includes('how much'), 'it needs an amount');
+await page.fill('#repeatAmount', '9000'); await page.fill('#repeatDate', '2027-03-01'); await page.click('#repeatForm [type=submit]');
+ok((await text(page, '#repeatMsg')).includes('later date'), 'the next one can’t be in the past');
+await page.fill('#repeatDate', '2027-04-05'); await page.click('#repeatForm [type=submit]');
+ok(await until(page, () => !document.querySelector('#repeatDlg').open) && /next .*5 Apr/.test(await text(page, '#repeatsList .ml-item:has-text("Rent")')), 'new amount and date saved');
+ok(await page.evaluate(() => window.Hustl.state.expenses.filter(e => e.note === 'Rent' && e.amount === 9000).length) === 0, 'what’s already added keeps its old amount');
+await page.locator('#repeatsList .ml-item', { hasText: 'Cricket' }).locator('.ml-del').click();
+ok(await toast(page, 'won’t repeat any more') && (await days(page, 'Cricket')).length === 17, '✕ stops it; the past stays');
+await clockAt(page, new Date(2027, 3, 20, 9, 0, 0));
+ok(await until(page, () => window.Hustl.state.expenses.some(e => e.note === 'Rent' && e.spent_on === '2027-04-05' && e.amount === 9000)) && (await days(page, 'Cricket')).length === 17, 'next month: the new rent, and no more cricket');
+await page.evaluate(() => window.Hustl.stopRepeat(window.Hustl.state.repeats.find(r => r.note === 'Cricket').id, false));
+await page.evaluate(() => window.Hustl.runRepeats());
+ok((await days(page, 'Cricket')).filter(d => d > '2027-03-05').join() === '2027-04-20', 'brought back (Undo): carries on from now, without the weeks it was off');
+
+console.log('\n▶ two devices');
+const { page: a } = await device('a'); const { page: b } = await device('b');
+const t0 = new Date(2026, 10, 10, 10, 0, 0);
+await clockAt(a, t0); await clockAt(b, t0);
+await signIn(a, 'akash'); await a.waitForSelector('#acctSignedIn:not([hidden])');
+await signIn(b, 'akash'); await b.waitForSelector('#acctSignedIn:not([hidden])');
+await a.evaluate(async () => { const H = window.Hustl; await H.addRepeat({ kind: 'expense', amount: 500, category: 'fun', note: 'Netflix', every: 'month', starts_on: '2026-11-10' }); await H.addIncome({ amount: 1000, category: 'gift', note: 'Birthday' }); });
+ok(await until(b, () => window.Hustl.state.repeats.some(r => r.note === 'Netflix') && window.Hustl.state.incomes.some(i => i.note === 'Birthday') && window.Hustl.state.expenses.some(e => e.note === 'Netflix')), 'repeats, income and entries reach the other device');
+const me = db.users.get('akash@hustl.invalid').id;
+ok([...db.money_repeats.values()].length === 1 && [...db.incomes.values()].every(r => r.user_id === me), 'saved on the server, under your account');
+await a.context().setOffline(true); await b.context().setOffline(true);
+for (const p of [a, b]) { await p.clock.fastForward(20 * 24 * 3600 * 1000); await p.clock.fastForward(11 * 24 * 3600 * 1000); await p.evaluate(() => window.Hustl.runRepeats()); }
+ok((await days(a, 'Netflix')).length === 2 && (await days(b, 'Netflix')).length === 2, 'both offline past the next date: each adds it');
+await b.evaluate(async () => { const e = window.Hustl.state.expenses.find(x => x.note === 'Netflix' && x.spent_on === '2026-12-10'); await window.Hustl.changeExpense(e.id, { amount: 649 }); });
+await a.context().setOffline(false); await b.context().setOffline(false);
+await a.evaluate(() => window.HustlSync.syncNow()); await b.evaluate(() => window.HustlSync.syncNow());
+ok(await until(a, () => window.Hustl.state.expenses.some(e => e.note === 'Netflix' && e.amount === 649)) && (await days(a, 'Netflix')).length === 2 && (await days(b, 'Netflix')).length === 2 && [...db.expenses.values()].filter(e => e.note === 'Netflix').length === 2, 'back online: still one for each month, and the change wins');
+await a.evaluate(async () => { await window.Hustl.stopRepeat(window.Hustl.state.repeats[0].id); });
+ok(await until(b, () => window.Hustl.state.repeats[0].deleted), 'stopping it on one stops it on both');
+fake.rowsSent.incomes = 0; fake.rowsSent.money_repeats = 0;
+for (let i = 0; i < 4; i++) { await b.evaluate(() => window.HustlSync.syncNow()); await b.waitForTimeout(60); }
+ok(fake.rowsSent.incomes <= 8 && fake.rowsSent.money_repeats <= 8, 'syncing downloads only what changed');
+await a.click('.radio-key[data-screen="settings"]'); await a.click('#acctSignOut');
+await signIn(a, 'maya'); await a.waitForSelector('#acctSignedIn:not([hidden])');
+ok(await until(a, () => !window.Hustl.state.incomes.length && !window.Hustl.state.repeats.length) && ![...db.incomes.values()].some(r => r.user_id !== me), 'another account on the same phone doesn’t see them');
+
+console.log('\n▶ Hustl AI records money');
+const { page: ai } = await device('ai', { permissions: ['camera'], colorScheme: 'light' });
+await signIn(ai, 'zoe'); await ai.waitForSelector('#acctSignedIn:not([hidden])');
+const say = async (t, reply) => { fake.ai = () => ({ json: reply }); await ai.click('.radio-key[data-screen="ai"]'); await ai.fill('#aiText', t); await ai.click('#aiSend'); await until(ai, x => [...document.querySelectorAll('#aiLog .ai-msg.bot p')].some(p => p.textContent === x), reply.text); };
+await say('hi', { text: 'Hello!', actions: [] });
+ok(fake.aiCalls.at(-1).body.context.money === null, 'nothing recorded → nothing about money is sent');
+await say('Spent 250 on lunch and got 2000 pocket money', { text: 'Noted both.', actions: [{ name: 'add_expense', args: { amount: 250, category: 'food', note: 'Lunch' } }, { name: 'add_income', args: { amount: 2000, category: 'pocket' } }] });
+ok(await ai.evaluate(() => window.Hustl.state.expenses.some(e => e.amount === 250 && e.category === 'food' && e.note === 'Lunch') && window.Hustl.state.incomes.some(e => e.amount === 2000 && e.category === 'pocket')), '"spent 250 on lunch" is saved, and income');
+const cards = await ai.locator('#aiLog .ai-card').allTextContents();
+ok(cards[0].startsWith('💸 ₹250 · Food · Lunch') && cards[1].startsWith('💰 +₹2,000 · Pocket money'), 'with cards to check');
+await ai.locator('#aiLog .ai-card', { hasText: 'Lunch' }).locator('.ai-undo').click();
+ok(await until(ai, () => window.Hustl.state.expenses.every(e => e.deleted) && document.querySelector('#aiLog .ai-undo').textContent === 'Removed'), 'Undo on the card takes it back');
+await say('Rent 8000 every month from today, and 2 wrong ones', { text: 'Rent set.', actions: [{ name: 'add_expense', args: { amount: 8000, category: 'bills', note: 'Rent', repeat: 'month' } }, { name: 'add_expense', args: { amount: -5, category: 'food' } }, { name: 'add_expense', args: { amount: 90, category: 'food', day: '2030-01-01' } }, { name: 'add_expense', args: { amount: 40, category: 'casino', note: '<img src=x onerror="window.__p=1">' } }] });
+ok(await ai.evaluate(() => window.Hustl.state.repeats.length === 1 && window.Hustl.state.expenses.filter(e => !e.deleted && e.note === 'Rent').length === 1), 'repeating ones too');
+ok((await ai.locator('#aiLog .ai-card.fail').count()) === 2 && await ai.evaluate(() => window.Hustl.state.expenses.some(e => e.amount === 40 && e.category === 'other') && !window.__p), 'bad amounts and future dates are refused; an unknown category becomes Other; text stays text');
+await say('How much this month?', { text: 'About ₹8,040.', actions: [] });
+const m = fake.aiCalls.at(-1).body.context.money;
+ok(m.months.length === 3 && m.months[0].spent === 8040 && m.months[0].income === 2000 && m.months[0].by_category.bills === 8000 && m.repeats[0].note === 'Rent' && m.recent.length === 2, 'it gets exact totals to answer from');
+const id = m.recent.find(x => x.note === 'Rent').id;
+await say('Remove the rent I paid', { text: 'Removed.', actions: [{ name: 'delete_expense', args: { expense_id: id } }, { name: 'delete_expense', args: { expense_id: 'nope' } }] });
+ok(await ai.evaluate(i => window.Hustl.state.expenses.find(e => e.id === i).deleted, id), 'and can remove one when asked');
+
+console.log('\n▶ scanning a bill');
+await money(ai);
+await ai.click('#moneyScan');
+ok(await until(ai, () => document.querySelector('#lensDlg').open && document.querySelector('#lensVideo').videoWidth > 0 && !document.querySelector('#lensSnap').disabled), '"Scan a bill" opens the camera');
+await ai.click('#lensSnap');
+ok(await until(ai, () => !document.querySelector('#lensAfter').hidden) && await text(ai, '#lensSearch') === '🧾 Add to spending' && await ai.locator('#lensAsk').isHidden(), 'after capturing: Retake or Add to spending');
+await shot(ai, 'phone-android-money-bill.png');
+fake.ai = () => ({ json: { text: 'Added ₹1,249.50 from Big Bazaar. Please check the amount.', actions: [{ name: 'add_expense', args: { amount: 1249.5, category: 'groceries', note: 'Big Bazaar' } }] } });
+await ai.fill('#aiText', 'half written').catch(() => {});
+await ai.evaluate(() => { document.querySelector('#aiText').value = 'half written'; });
+await ai.click('#lensSearch');
+ok(await until(ai, () => window.Hustl.state.expenses.some(e => e.amount === 1249.5 && e.category === 'groceries' && e.note === 'Big Bazaar')), 'the bill is read and added');
+const sent = fake.aiCalls.at(-1).body;
+ok(sent.image && sent.image.mime === 'image/jpeg' && sent.messages.at(-1).text === '[photo] Add this bill to my spending.', 'the photo goes with the request');
+ok(await ai.inputValue('#aiText') === 'half written' && await ai.locator('#screen-ai').isVisible(), 'anything you were writing is kept');
+await ai.locator('#aiLog .ai-card', { hasText: 'Big Bazaar' }).scrollIntoViewIfNeeded(); await ai.waitForTimeout(300);
+await shot(ai, 'phone-android-money-bill-done.png');
+const png = Buffer.from(await ai.evaluate(() => { const c = document.createElement('canvas'); c.width = 600; c.height = 800; c.getContext('2d').fillRect(0, 0, 9, 9); return c.toDataURL('image/png').split(',')[1]; }), 'base64');
+const n0 = fake.aiCalls.length;
+await money(ai); await ai.click('#moneyScan'); await until(ai, () => document.querySelector('#lensDlg').open);
+const [chooser] = await Promise.all([ai.waitForEvent('filechooser'), ai.click('#lensGallery')]);
+await chooser.setFiles({ name: 'bill.png', mimeType: 'image/png', buffer: png });
+ok(await until(ai, n => true, 0) && await ai.waitForTimeout(900).then(() => fake.aiCalls.length === n0 + 1 && fake.aiCalls.at(-1).body.messages.at(-1).text.includes('Add this bill')), 'a photo from the gallery works too');
+await until(ai, () => !document.querySelector('#aiSend').disabled);
+await ai.click('.radio-key[data-screen="ai"]'); await ai.click('#aiCamera'); await ai.click('#aiCamLive');
+await until(ai, () => document.querySelector('#lensVideo').videoWidth > 0);
+await until(ai, () => !document.querySelector('#lensSnap').disabled); await ai.click('#lensSnap'); await until(ai, () => !document.querySelector('#lensAfter').hidden);
+ok(await text(ai, '#lensSearch') === '🔍 Search it' && await ai.locator('#lensAsk').isVisible(), 'the ordinary camera is unchanged');
+await ai.click('#lensClose');
+const { page: out } = await device('signed-out');
+await money(out); await out.click('#moneyScan');
+ok(await toast(out, 'Sign in to scan bills') && !(await out.locator('#lensDlg').isVisible()), 'signed out → asks you to sign in');
+
+console.log('\n▶ search, backup, older database');
+await ai.click('#searchBtn'); await ai.fill('#searchInput', 'pocket'); await ai.waitForTimeout(250);
+ok((await ai.locator('#searchOut').textContent()).includes('+₹2,000'), 'search finds income');
+await ai.click('#searchClose');
+const [dl] = await Promise.all([page.waitForEvent('download'), (async () => { await page.click('.radio-key[data-screen="settings"]'); await page.click('#exportBtn'); })()]);
+const backup = JSON.parse((await import('node:fs')).readFileSync(await dl.path(), 'utf8'));
+ok(backup.incomes.length === 6 && backup.repeats.length === 6, 'backup includes income and repeats');
+const { page: rs } = await device('restore');
+await clockAt(rs, new Date(2027, 3, 20, 9, 0, 0));
+await rs.click('.radio-key[data-screen="settings"]');
+await rs.setInputFiles('#importFile', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+ok(await until(rs, () => window.Hustl.state.repeats.length === 6 && window.Hustl.state.incomes.length === 6) && (await days(rs, 'Rent')).length === (await days(page, 'Rent')).length, 'restoring brings them back without doubling anything');
+fake.noMoney2 = true;
+const { page: old } = await device('old-db');
+await signIn(old, 'oldie'); await old.waitForSelector('#acctSignedIn:not([hidden])');
+await old.evaluate(async () => { await window.Hustl.addIncome({ amount: 10, category: 'gift' }); await window.Hustl.addRepeat({ kind: 'expense', amount: 7, category: 'fun', note: 'Old repeat', every: 'week', starts_on: window.Hustl.dayKey() }); });
+ok(await until(old, () => document.querySelector('#onair').dataset.state === 'synced') && [...db.expenses.values()].some(e => e.note === 'Old repeat'), 'a database without the update: works on the phone, and the rest still syncs');
+fake.noMoney2 = false;
+
+ok(errors.length === 0, 'no console errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
+await browser.close();
+server.close();
+console.log(state.failures ? `\n${state.failures} check(s) failed` : '\nAll checks passed');
+process.exit(state.failures ? 1 : 0);

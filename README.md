@@ -148,8 +148,13 @@ Track what you spend each month, in rupees.
 - **Each month:** the total spent, today (or the biggest day for past months), the average per day, spending by category
   (biggest first, with its share), and a day-by-day list. ‹ › moves between months.
 - **Monthly budget:** set one amount; a bar shows how much is left, turns yellow from 80% and red when you go over.
+- **Income:** switch the form to Income (salary, pocket money, business, gift, refund). Once there is any, each month shows
+  came in, spent, and what's left (or "Short by").
+- **Repeats:** choose every week, month or year when adding. Each entry adds itself on its day (missed ones are caught up), and
+  one repeat on one date always gets the same id, so several devices never add it twice. Tap a repeat to change it, ✕ stops it.
+- **Hustl AI:** "spent 250 on lunch", "how much on food this month?", or **Scan a bill** in Money. Each card has Undo.
 - Saved on the device first (works offline and signed out), synced to your account and other devices when signed in
-  (`expenses` and `money_budget` tables in `supabase.sql`; only you can see yours). Included in Backup / Restore.
+  (`expenses`, `incomes`, `money_repeats` and `money_budget` in `supabase.sql`; only you can see yours). Included in Backup / Restore.
 
 ## Hustl AI (the AI tab)
 An assistant powered by **Google Gemini** (`gemini-3.8-flash`). It sees your tasks and reminders and can add tasks,

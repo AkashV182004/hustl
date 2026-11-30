@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), summary: new Map(), follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), summary: new Map(), follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -80,7 +80,7 @@ export function createFakeServer() {
       if (p.fn === 'account_delete') {
         if (files.length) return { data: { ok: false, error: 'files_left' } };
         db.users.delete(me.email); db.profiles.delete(me.id); db.budgets.delete(me.id);
-        for (const t of ['tasks', 'log', 'notes', 'alarms', 'expenses']) for (const [k, r] of db[t]) if (r.user_id === me.id) db[t].delete(k);
+        for (const t of ['tasks', 'log', 'notes', 'alarms', 'expenses', 'incomes', 'money_repeats']) for (const [k, r] of db[t]) if (r.user_id === me.id) db[t].delete(k);
         db.messages = db.messages.filter(m => m.sender_id !== me.id && m.recipient_id !== me.id);
         db.follows = db.follows.filter(x => x.follower_id !== me.id && x.followee_id !== me.id);
         return { data: { ok: true } };
@@ -210,6 +210,26 @@ export function createFakeServer() {
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;   // last write wins
           db.expenses.set(r.id, { ...r, server_updated_at: tick() });
           emit('expenses', 'UPDATE', db.expenses.get(r.id));
+        }
+        return { data: null };
+      }
+    }
+    if (table === 'incomes' || table === 'money_repeats') {
+      if (api.oldSchema || api.noMoney2) return { error: { code: 'PGRST205', message: `Could not find the table 'public.${table}' in the schema cache` } };
+      if (p.op === 'select') {
+        return { data: changed(table, [...db[table].values()].filter(r => r.user_id === uid), p).map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
+      }
+      if (p.op === 'upsert') {
+        for (const r of [].concat(p.rows)) {
+          const ex = db[table].get(r.id);
+          if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
+          const good = r.amount > 0 && r.amount < 1e7 && (r.note || '').length <= 200 && (table === 'incomes'
+            ? ['salary', 'pocket', 'business', 'gift', 'refund', 'other'].includes(r.category) && /^\d{4}-\d{2}-\d{2}$/.test(r.spent_on)
+            : ['expense', 'income'].includes(r.kind) && ['week', 'month', 'year'].includes(r.every) && /^\d{4}-\d{2}-\d{2}$/.test(r.starts_on));
+          if (!good) return { error: { code: '23514', message: 'check constraint' } };
+          if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
+          db[table].set(r.id, { ...r, server_updated_at: tick() });
+          emit(table, 'UPDATE', db[table].get(r.id));
         }
         return { data: null };
       }

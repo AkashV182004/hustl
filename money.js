@@ -1,5 +1,6 @@
-/* Money — the expense tracker tab. Add what you spent (amount, category, note, day), see each month's total,
-   a monthly budget with how much is left, spending by category, and a day-by-day list you can edit.
+/* Money — the expense tracker tab. Add what you spent or what came in (amount, category, note, day), see each month's
+   total and balance, a monthly budget with how much is left, spending by category, entries that repeat by themselves
+   (rent, salary, subscriptions), and a day-by-day list you can edit.
    The data lives in app.js (saved on this device first) and sync.js syncs it to your account. */
 (() => {
   'use strict';
@@ -9,6 +10,9 @@
     food: ['🍔', 'Food'], groceries: ['🛒', 'Groceries'], transport: ['🚌', 'Travel'], shopping: ['🛍️', 'Shopping'],
     bills: ['💡', 'Bills'], fun: ['🎬', 'Fun'], health: ['💊', 'Health'], study: ['📚', 'Study'], other: ['📦', 'Other'],
   };
+  const IN_CATS = { salary: ['💼', 'Salary'], pocket: ['👛', 'Pocket money'], business: ['🏪', 'Business'], gift: ['🎁', 'Gift'], refund: ['↩️', 'Refund'], other: ['💰', 'Other'] };
+  const catsOf = k => (k === 'income' ? IN_CATS : CATS);
+  const EVERY = { week: 'week', month: 'month', year: 'year' };
   const whole = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
   const exact = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const rupees = n => (Math.round(n * 100) % 100 ? exact : whole).format(n);
@@ -28,7 +32,9 @@
   let H = null;
   let view = monthKey();     // the month on screen
   let editing = null;        // id of the expense in the form, or null when adding
+  let kind = 'expense';      // what the form adds: an expense or an income
   let cat = 'food';
+  let repEditing = null;     // id of the repeat being edited
 
   const els = {
     month: $('#moneyMonth'), prev: $('#moneyPrev'), next: $('#moneyNext'), monthName: $('#moneyMonthName'),
@@ -37,12 +43,17 @@
     form: $('#moneyForm'), formTitle: $('#moneyFormTitle'), amount: $('#moneyAmount'), cats: $('#moneyCats'), note: $('#moneyNote'),
     date: $('#moneyDate'), msg: $('#moneyMsg'), cancel: $('#moneyCancel'), save: $('#moneySave'),
     breakdownPanel: $('#moneyBreakdownPanel'), breakdown: $('#moneyBreakdown'), list: $('#moneyList'), empty: $('#moneyEmpty'),
+    kinds: document.querySelectorAll('[data-money-kind]'), kindRow: $('#moneyKind'), repeat: $('#moneyRepeat'), scan: $('#moneyScan'),
+    balance: $('#moneyBalance'), bIn: $('#moneyIn'), bOut: $('#moneyOut'), bLeft: $('#moneyLeft'), bLeftLabel: $('#moneyLeftLabel'), coming: $('#moneyComing'),
+    repPanel: $('#repeatsPanel'), repList: $('#repeatsList'), repDlg: $('#repeatDlg'), repForm: $('#repeatForm'), repTitle: $('#repeatTitle'), repAmount: $('#repeatAmount'),
+    repCat: $('#repeatCat'), repNote: $('#repeatNote'), repEvery: $('#repeatEvery'), repDate: $('#repeatDate'), repMsg: $('#repeatMsg'), repCancel: $('#repeatCancel'),
     budgetDlg: $('#budgetDlg'), budgetForm: $('#budgetForm'), budgetAmount: $('#budgetAmount'), budgetMsg: $('#budgetMsg'), budgetCancel: $('#budgetCancel'),
   };
 
   const live = () => H.state.expenses.filter(e => !e.deleted);
   const inMonth = key => live().filter(e => e.spent_on.slice(0, 7) === key);
-  const label = c => (CATS[c] || CATS.other);
+  const incomeIn = key => H.state.incomes.filter(e => !e.deleted && e.spent_on.slice(0, 7) === key);
+  const label = (c, k = 'expense') => (catsOf(k)[c] || catsOf(k).other);
 
   /* ---------------- Drawing ---------------- */
   function render() {
@@ -73,6 +84,19 @@
         ? `${rupees(spent - budget)} over your ${rupees(budget)} budget`
         : `${rupees(budget - spent)} left of ${rupees(budget)}${state === 'close' ? ' · getting close' : ''}`;
     }
+
+    // Income and balance (once there is any income)
+    const inc = incomeIn(view), came = total(inc), left = Math.round((came - spent) * 100) / 100;
+    els.balance.hidden = !H.state.incomes.some(e => !e.deleted);
+    els.bIn.textContent = roundRupees(came); els.bOut.textContent = roundRupees(spent);
+    els.bLeft.textContent = roundRupees(Math.abs(left)); els.bLeftLabel.textContent = left < 0 ? 'Short by' : 'Left';
+    els.balance.dataset.state = left < 0 ? 'minus' : 'plus';
+    // Repeats still to come this month
+    const endOfMonth = H.dayKey(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+    const ahead = view !== thisMonth ? [] : H.state.repeats.filter(r => !r.deleted && r.kind === 'expense')
+      .flatMap(r => H.repeatDays(r, r.starts_on, endOfMonth).filter(d => d > today).map(() => r));
+    els.coming.hidden = !ahead.length;
+    els.coming.textContent = ahead.length ? `↻ Still to come this month: ${rupees(total(ahead))} (${ahead.length === 1 ? ahead[0].note || label(ahead[0].category)[1] : ahead.length + ' repeats'})` : '';
 
     // Today / per day / count
     const isNow = view === thisMonth;
@@ -108,7 +132,7 @@
 
     // Day by day, newest first
     const days = new Map();
-    list.slice().sort((a, b) => (b.spent_on.localeCompare(a.spent_on) || b.updated_at.localeCompare(a.updated_at)))
+    [...list.map(e => ({ ...e, kind: 'expense' })), ...inc.map(e => ({ ...e, kind: 'income' }))].sort((a, b) => (b.spent_on.localeCompare(a.spent_on) || b.updated_at.localeCompare(a.updated_at)))
       .forEach(e => { if (!days.has(e.spent_on)) days.set(e.spent_on, []); days.get(e.spent_on).push(e); });
     const yesterday = H.dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
     const items = [];
@@ -117,19 +141,50 @@
       head.className = 'ml-day';
       const dn = document.createElement('span');
       dn.textContent = day === today ? 'Today' : day === yesterday ? 'Yesterday' : fmtDay.format(dayDate(day));
-      const dt = document.createElement('span'); dt.textContent = rupees(total(es));
+      const dt = document.createElement('span'); dt.textContent = rupees(total(es.filter(e => e.kind === 'expense')));
       head.append(dn, dt);
       items.push(head);
       for (const e of es) items.push(item(e));
     }
     els.list.replaceChildren(...items);
-    els.empty.hidden = list.length > 0;
+    els.empty.hidden = list.length + inc.length > 0;
     els.empty.textContent = isNow ? 'Nothing spent this month yet. Add your first expense above.' : 'Nothing spent in this month.';
+    renderRepeats(today);
+  }
+
+  function renderRepeats(today) {
+    const list = H.state.repeats.filter(r => !r.deleted).map(r => [r.starts_on > today ? r.starts_on : H.nextRepeat(r), r]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    els.repPanel.hidden = !list.length;
+    els.repList.replaceChildren(...list.map(([next, r]) => {
+      const li = document.createElement('li');
+      li.className = 'ml-item ' + r.kind; li.dataset.id = r.id;
+      const name = r.note || label(r.category, r.kind)[1];
+      const edit = document.createElement('button');
+      edit.type = 'button'; edit.className = 'ml-edit'; edit.setAttribute('aria-label', `Edit repeat: ${name}`);
+      const ic = document.createElement('span'); ic.className = 'ml-ic'; ic.textContent = label(r.category, r.kind)[0]; ic.setAttribute('aria-hidden', 'true');
+      const txt = document.createElement('span'); txt.className = 'ml-txt';
+      const t1 = document.createElement('b'); t1.textContent = name;
+      const t2 = document.createElement('small'); t2.textContent = `Every ${EVERY[r.every]} · next ${next ? fmtDay.format(dayDate(next)) : '—'}`;
+      txt.append(t1, t2);
+      const amt = document.createElement('span'); amt.className = 'ml-amt'; amt.textContent = (r.kind === 'income' ? '+' : '') + rupees(r.amount);
+      edit.append(ic, txt, amt);
+      edit.addEventListener('click', () => openRepeat(r.id, next));
+      const stop = document.createElement('button');
+      stop.type = 'button'; stop.className = 'icon-plain ml-del'; stop.setAttribute('aria-label', `Stop repeating: ${name}`);
+      stop.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      stop.addEventListener('click', async () => {
+        await H.stopRepeat(r.id); render();
+        H.toast(`${name} won’t repeat any more. What’s already added stays.`, { actionLabel: 'Undo', duration: 6000, action: async () => { await H.stopRepeat(r.id, false); render(); } });
+      });
+      li.append(edit, stop);
+      return li;
+    }));
   }
 
   function item(e) {
     const li = document.createElement('li');
-    li.className = 'ml-item' + (e.id === editing ? ' editing' : '');
+    li.className = 'ml-item ' + e.kind + (e.id === editing ? ' editing' : '');
+    const label = c => (catsOf(e.kind)[c] || catsOf(e.kind).other);
     li.dataset.id = e.id;
     const edit = document.createElement('button');
     edit.type = 'button'; edit.className = 'ml-edit';
@@ -139,20 +194,20 @@
     const t1 = document.createElement('b'); t1.textContent = e.note || label(e.category)[1];
     const t2 = document.createElement('small'); t2.textContent = label(e.category)[1];
     txt.append(t1, t2);
-    const amt = document.createElement('span'); amt.className = 'ml-amt'; amt.textContent = rupees(e.amount);
+    const amt = document.createElement('span'); amt.className = 'ml-amt'; amt.textContent = (e.kind === 'income' ? '+' : '') + rupees(e.amount);
     edit.append(ic, txt, amt);
-    edit.addEventListener('click', () => startEdit(e.id));
+    edit.addEventListener('click', () => startEdit(e.id, e.kind));
     const del = document.createElement('button');
     del.type = 'button'; del.className = 'icon-plain ml-del';
     del.setAttribute('aria-label', `Delete ${rupees(e.amount)} ${label(e.category)[1]}`);
     del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-    del.addEventListener('click', () => remove(e.id));
+    del.addEventListener('click', () => remove(e.id, e.kind));
     li.append(edit, del);
     return li;
   }
 
   function drawCats() {
-    els.cats.replaceChildren(...Object.entries(CATS).map(([key, [ic, name]]) => {
+    els.cats.replaceChildren(...Object.entries(catsOf(kind)).map(([key, [ic, name]]) => {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'chip money-cat'; b.dataset.cat = key;
       b.setAttribute('role', 'radio');
@@ -163,7 +218,7 @@
     }));
   }
   function pickCat(key, focus = false) {
-    if (!CATS[key]) return;
+    if (!catsOf(kind)[key]) return;
     cat = key;
     els.cats.querySelectorAll('.money-cat').forEach(b => {
       const on = b.dataset.cat === key;
@@ -172,52 +227,101 @@
     });
   }
 
+  function setKind(k) {
+    const changed = k !== kind;
+    kind = k;
+    els.kinds.forEach(b => b.setAttribute('aria-checked', String(b.dataset.moneyKind === k)));
+    if (changed) { cat = k === 'income' ? 'salary' : 'food'; drawCats(); }
+    words();
+  }
+  function words() {
+    const inc = kind === 'income', rep = !editing && els.repeat.value;
+    els.formTitle.textContent = editing ? (inc ? 'Edit income' : 'Edit expense') : inc ? 'Add income' : 'Add an expense';
+    els.save.textContent = editing ? 'Save changes' : rep ? 'Add repeat' : inc ? 'Add income' : 'Add expense';
+    els.note.placeholder = inc ? 'From whom? (optional)' : 'What was it? (optional)';
+    els.kindRow.hidden = els.repeat.hidden = !!editing;
+    els.scan.hidden = !!editing || inc;
+    els.date.max = rep ? '' : H.dayKey();
+  }
+
   /* ---------------- Adding, editing, deleting ---------------- */
   function resetForm() {
     editing = null;
     els.form.reset();
-    els.formTitle.textContent = 'Add an expense';
-    els.save.textContent = 'Add expense';
+    setKind(kind);
     els.cancel.hidden = true;
     els.msg.textContent = '';
     setDate(H.dayKey());
   }
-  function setDate(day) { els.date.max = H.dayKey(); els.date.value = day; }
+  function setDate(day) { els.date.max = !editing && els.repeat.value ? '' : H.dayKey(); els.date.value = day; }
 
   async function submit() {
     const input = { amount: els.amount.value, category: cat, note: els.note.value, spent_on: els.date.value || H.dayKey() };
-    const r = editing ? await H.changeExpense(editing, input) : await H.addExpense(input);
-    if (r.error) { els.msg.textContent = r.error; (/amount|spent|large/i.test(r.error) ? els.amount : els.date).focus(); return; }
-    const e = r.expense, was = editing;
+    const every = editing ? '' : els.repeat.value;
+    const r = editing ? await H.changeMoney(kind, editing, input) : every ? await H.addRepeat({ ...input, kind, every, starts_on: input.spent_on }) : await H.addMoney(kind, input);
+    if (r.error) { els.msg.textContent = r.error; (/amount|spent|came in|large/i.test(r.error) ? els.amount : els.date).focus(); return; }
+    const was = editing;
+    if (r.repeat) {
+      view = monthKey();
+      resetForm(); render();
+      const p = r.repeat, next = p.starts_on > H.dayKey() ? p.starts_on : H.nextRepeat(p);
+      H.toast(`↻ ${p.note || label(p.category, p.kind)[1]}: ${rupees(p.amount)} every ${EVERY[p.every]}${r.added.length ? ' (first one added)' : ''}. Next: ${fmtDay.format(dayDate(next))}`, { duration: 5000 });
+      return;
+    }
+    const e = r[kind];
     view = e.spent_on.slice(0, 7);
     resetForm();
     render();
-    H.toast(was ? 'Saved ✓' : `Added ${rupees(e.amount)} · ${label(e.category)[1]}`);
+    H.toast(was ? 'Saved ✓' : `Added ${kind === 'income' ? '+' : ''}${rupees(e.amount)} · ${label(e.category, kind)[1]}`);
     if (!was) els.amount.focus({ preventScroll: true });
   }
-  function startEdit(id) {
-    const e = H.state.expenses.find(x => x.id === id && !x.deleted);
-    if (!e) return;
+  const find = (id, k) => (k === 'income' ? H.state.incomes : H.state.expenses).find(x => x.id === id);
+  function startEdit(id, k = 'expense') {
+    const e = find(id, k);
+    if (!e || e.deleted) return;
     editing = id;
+    setKind(k);
     els.amount.value = String(e.amount);
     els.note.value = e.note;
+    els.repeat.value = '';
+    words();
     setDate(e.spent_on);
     pickCat(e.category);
-    els.formTitle.textContent = 'Edit expense';
-    els.save.textContent = 'Save changes';
     els.cancel.hidden = false;
     els.msg.textContent = '';
     render();
     els.form.scrollIntoView({ block: 'start', behavior: 'smooth' });
     els.amount.focus({ preventScroll: true });
   }
-  async function remove(id) {
-    const e = H.state.expenses.find(x => x.id === id);
+  async function remove(id, k = 'expense') {
+    const e = find(id, k);
     if (!e) return;
     if (editing === id) resetForm();
-    await H.deleteExpense(id);
+    await H.changeMoney(k, id, { deleted: true });
     render();
-    H.toast(`Deleted ${rupees(e.amount)} · ${label(e.category)[1]}`, { action: async () => { await H.restoreExpense(id); render(); }, actionLabel: 'Undo' });
+    H.toast(`Deleted ${rupees(e.amount)} · ${label(e.category, k)[1]}`, { action: async () => { await H.changeMoney(k, id, { deleted: false }); render(); }, actionLabel: 'Undo' });
+  }
+
+  /* ---------------- Editing a repeat ---------------- */
+  function openRepeat(id, next) {
+    const r = H.state.repeats.find(x => x.id === id && !x.deleted);
+    if (!r) return;
+    repEditing = id;
+    els.repTitle.textContent = r.kind === 'income' ? 'Repeating income' : 'Repeating expense';
+    els.repAmount.value = String(r.amount); els.repNote.value = r.note; els.repEvery.value = r.every;
+    els.repDate.value = next || r.starts_on; els.repDate.dataset.was = els.repDate.value; els.repDate.min = H.dayKey();
+    els.repCat.replaceChildren(...Object.entries(catsOf(r.kind)).map(([k, [ic, name]]) => { const o = document.createElement('option'); o.value = k; o.textContent = `${ic} ${name}`; o.selected = k === r.category; return o; }));
+    els.repMsg.textContent = '';
+    els.repDlg.showModal();
+  }
+  async function saveRepeat() {
+    const changes = { amount: els.repAmount.value, category: els.repCat.value, note: els.repNote.value, every: els.repEvery.value };
+    if (els.repDate.value !== els.repDate.dataset.was) changes.starts_on = els.repDate.value || 'x';   // only when they moved it
+    const r = await H.changeRepeat(repEditing, changes);
+    if (r.error) { els.repMsg.textContent = r.error; return; }
+    els.repDlg.close();
+    render();
+    H.toast('Saved ✓ From the next one on.');
   }
 
   /* ---------------- Budget ---------------- */
@@ -246,12 +350,17 @@
     els.cancel.addEventListener('click', () => { resetForm(); render(); });
     els.cats.addEventListener('click', e => { const b = e.target.closest('.money-cat'); if (b) pickCat(b.dataset.cat); });
     els.cats.addEventListener('keydown', e => {   // arrow keys move between categories, like radio buttons
-      const keys = Object.keys(CATS), i = keys.indexOf(cat);
+      const keys = Object.keys(catsOf(kind)), i = keys.indexOf(cat);
       const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
       if (!step) return;
       e.preventDefault();
       pickCat(keys[(i + step + keys.length) % keys.length], true);
     });
+    els.kinds.forEach(b => b.addEventListener('click', () => setKind(b.dataset.moneyKind)));
+    els.repeat.addEventListener('change', () => { words(); if (!els.repeat.value && els.date.value > H.dayKey()) setDate(H.dayKey()); });
+    els.scan.addEventListener('click', () => window.HustlAI && window.HustlAI.scanBill());
+    els.repForm.addEventListener('submit', e => { e.preventDefault(); saveRepeat(); });
+    els.repCancel.addEventListener('click', () => els.repDlg.close());
     els.prev.addEventListener('click', () => { view = shiftMonth(view, -1); render(); });
     els.next.addEventListener('click', () => { view = shiftMonth(view, 1); render(); });
     els.budgetBtn.addEventListener('click', openBudget);
@@ -259,7 +368,7 @@
     els.budgetCancel.addEventListener('click', () => els.budgetDlg.close());
     H.on((type, detail) => {
       if (type === 'expenses-merged' || type === 'budget-merged') {
-        if (editing && !H.state.expenses.some(x => x.id === editing && !x.deleted)) resetForm();   // deleted on another device
+        if (editing && !(find(editing, kind) && !find(editing, kind).deleted)) resetForm();   // deleted on another device
         render();
       } else if (type === 'screen' && detail === 'money') {
         if (!editing && els.date.value !== H.dayKey() && !els.amount.value) setDate(H.dayKey());   // a new day since last time
@@ -270,15 +379,15 @@
   }
 
   // From search: the right month, with the expense pointed out.
-  async function show(id) {
-    const e = H.state.expenses.find(x => x.id === id && !x.deleted);
-    if (!e) return;
+  async function show(id, k = 'expense') {
+    const e = find(id, k);
+    if (!e || e.deleted) return;
     await H.openScreen('money');
     view = e.spent_on.slice(0, 7);
     render();
     H.flash(els.list.querySelector(`[data-id="${CSS.escape(id)}"]`));
   }
 
-  window.HustlMoney = { show, cats: CATS, render, get view() { return view; }, set view(v) { view = v; render(); } };
+  window.HustlMoney = { show, cats: CATS, incomeCats: IN_CATS, label, rupees, total, monthKey, render, get view() { return view; }, set view(v) { view = v; render(); } };
   init();
 })();

@@ -46,7 +46,21 @@
     const dayAgo = Date.now() - 864e5;
     const reminders = H.state.alarms.filter(a => !a.deleted && (!a.done_at || Date.parse(a.done_at) > dayAgo))
       .map(a => ({ id: a.id, text: a.text, due_at: localISO(new Date(a.due_at)), done: !!a.done_at }));
-    return { now: localISO(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders };
+    return { now: localISO(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders, money: moneyContext() };
+  }
+  // Totals for this month and the two before, the budget, repeats and the latest entries.
+  function moneyContext() {
+    const st = H.state, spent = st.expenses.filter(e => !e.deleted), came = st.incomes.filter(e => !e.deleted), repeats = st.repeats.filter(r => !r.deleted);
+    if (!spent.length && !came.length && !repeats.length && !st.budget.monthly) return null;
+    const sum = l => l.reduce((p, e) => p + Math.round(e.amount * 100), 0) / 100, d = new Date();
+    const months = [0, 1, 2].map(i => {
+      const month = H.dayKey(new Date(d.getFullYear(), d.getMonth() - i, 1)).slice(0, 7), list = spent.filter(e => e.spent_on.startsWith(month)), by_category = {};
+      for (const c of new Set(list.map(e => e.category))) by_category[c] = sum(list.filter(e => e.category === c));
+      return { month, spent: sum(list), income: sum(came.filter(e => e.spent_on.startsWith(month))), by_category };
+    });
+    const recent = spent.slice().sort((a, b) => b.spent_on.localeCompare(a.spent_on) || b.updated_at.localeCompare(a.updated_at)).slice(0, 30)
+      .map(e => ({ id: e.id, day: e.spent_on, amount: e.amount, category: e.category, note: e.note }));
+    return { budget: st.budget.monthly, months, recent, repeats: repeats.slice(0, 30).map(r => ({ note: r.note || r.category, kind: r.kind, amount: r.amount, every: r.every, next: r.starts_on > H.dayKey() ? r.starts_on : H.nextRepeat(r) })) };
   }
   // History for the model: plain text, with what was actually done written underneath its own answers.
   // A message that had a photo is sent as "[photo] …" (only the newest photo itself goes to the model).
@@ -108,6 +122,25 @@
       if (!a) return { ok: false, label: 'Couldn’t find that reminder' };
       await H.deleteAlarm(a.id);
       return { ok: true, label: `🗑 Reminder removed: ${a.text}` };
+    }
+    if (name === 'add_expense' || name === 'add_income') {
+      const kind = name === 'add_income' ? 'income' : 'expense', M = window.HustlMoney;
+      const input = { amount: Number(args.amount), category: String(args.category || 'other'), note: String(args.note || ''), spent_on: args.day ? String(args.day) : H.dayKey() };
+      const what = e => `${kind === 'income' ? '+' : ''}${M.rupees(e.amount)} · ${M.label(e.category, kind)[1]}${e.note ? ' · ' + e.note : ''}`;
+      if (args.repeat) {
+        const r = await H.addRepeat({ ...input, kind, every: String(args.repeat), starts_on: input.spent_on });
+        return r.error ? { ok: false, label: `Couldn’t add that: ${r.error}` } : { ok: true, label: `↻ ${what(r.repeat)} · every ${r.repeat.every}` };
+      }
+      const r = await H.addMoney(kind, input);
+      if (r.error) return { ok: false, label: `Couldn’t add that: ${r.error}` };
+      const e = r[kind];
+      return { ok: true, label: `${kind === 'income' ? '💰' : '💸'} ${what(e)}${e.spent_on === H.dayKey() ? '' : ' · ' + H.dayText(e.spent_on)}`, undo: { kind, id: e.id } };
+    }
+    if (name === 'delete_expense') {
+      const e = H.state.expenses.find(x => x.id === args.expense_id && !x.deleted);
+      if (!e) return { ok: false, label: 'Couldn’t find that expense' };
+      await H.changeMoney('expense', e.id, { deleted: true });
+      return { ok: true, label: `🗑 Removed: ${window.HustlMoney.rupees(e.amount)} · ${e.note || window.HustlMoney.label(e.category)[1]}` };
     }
     if (name === 'search_web') {
       const q = String(args.query || '').trim().replace(/\s+/g, ' ').slice(0, 120);
@@ -172,6 +205,8 @@
   /* ---------------- Live camera ---------------- */
   const canLive = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   let lensStream = null, facing = 'environment', shot = null;
+  let billMode = false, billPick = false;   // scanning a bill: the photo is sent straight away to be added to Money
+  const BILL_TEXT = 'Add this bill to my spending.';
   function menu(open) {
     els.camMenu.hidden = !open;
     els.camera.setAttribute('aria-expanded', String(!!open));
@@ -203,8 +238,11 @@
       els.lensMsg.hidden = false;
     }
   }
-  async function openLens() {
+  async function openLens({ bill = false } = {}) {
     menu(false);
+    billMode = bill; billPick = bill;
+    els.lensAsk.hidden = bill;
+    els.lensSearch.textContent = bill ? '🧾 Add to spending' : '🔍 Search it';
     if (!canLive()) { els.photoInput.value = ''; els.photoInput.click(); return; }
     shot = null; lensState(false);
     els.lens.showModal();
@@ -228,6 +266,21 @@
     els.lens.close();
     showAttach();
     then();
+  }
+
+  function sendBill() {
+    const draft = els.text.value;      // keep anything half-written
+    els.text.value = BILL_TEXT;
+    send();
+    els.text.value = draft; grow();
+  }
+  // From the Money tab: photograph a bill (or pick one), and Hustl AI records it.
+  async function scanBill() {
+    if (!session) { H.toast('Sign in to scan bills with Hustl AI.', { actionLabel: 'Sign in', action: () => H.showScreen('settings', { nav: true }) }); return; }
+    if (!navigator.onLine) return H.toast('Scanning a bill needs an internet connection.');
+    if (busy) return H.toast('Hustl AI is still answering. Try again in a moment.');
+    await H.openScreen('ai');
+    await openLens({ bill: true });
   }
 
   /* ---------------- Talking to it ---------------- */
@@ -305,6 +358,13 @@
         a.textContent = '🔍 Search Google: ' + c.search;
         card.appendChild(a);
       } else card.textContent = c.ok ? c.label : '⚠ ' + c.label;
+      if (c.ok && c.undo) {   // wrong amount read from a bill? one tap takes it back
+        const list = c.undo.kind === 'income' ? H.state.incomes : H.state.expenses, e = list.find(x => x.id === c.undo.id), gone = !e || e.deleted;
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'ai-undo'; b.textContent = gone ? 'Removed' : 'Undo'; b.disabled = gone;
+        b.addEventListener('click', async () => { await H.changeMoney(c.undo.kind, c.undo.id, { deleted: true }); render(); H.toast('Removed from Money'); });
+        card.appendChild(b);
+      }
       li.appendChild(card);
     }
     return li;
@@ -364,11 +424,12 @@
     els.camera.addEventListener('click', e => {
       e.stopPropagation();
       if (busy) return;
+      billPick = false;
       if (!canLive()) { els.photoInput.value = ''; els.photoInput.click(); return; }   // no live camera here: just the picker
       menu(els.camMenu.hidden);
     });
-    els.camLive.addEventListener('click', openLens);
-    els.camPick.addEventListener('click', () => { menu(false); els.photoInput.value = ''; els.photoInput.click(); });
+    els.camLive.addEventListener('click', () => openLens());
+    els.camPick.addEventListener('click', () => { menu(false); billPick = false; els.photoInput.value = ''; els.photoInput.click(); });
     document.addEventListener('click', e => { if (!els.camMenu.hidden && !els.camMenu.contains(e.target)) menu(false); });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && !els.camMenu.hidden) { menu(false); els.camera.focus(); } });
     els.lensSnap.addEventListener('click', snapLens);
@@ -376,13 +437,18 @@
     els.lens.addEventListener('close', () => { stopLens(); shot = null; });
     els.lensFlip.addEventListener('click', () => { facing = facing === 'environment' ? 'user' : 'environment'; startLens(); });
     els.lensRetake.addEventListener('click', () => { shot = null; lensState(false); startLens(); });
-    els.lensGallery.addEventListener('click', () => { els.lens.close(); els.photoInput.value = ''; els.photoInput.click(); });
+    els.lensGallery.addEventListener('click', () => { billPick = billMode; els.lens.close(); els.photoInput.value = ''; els.photoInput.click(); });
     els.lensAsk.addEventListener('click', () => useShot(() => els.text.focus({ preventScroll: true })));
     els.lensSearch.addEventListener('click', () => useShot(() => {
+      if (billMode) { sendBill(); return; }
       if (!els.text.value.trim()) els.text.value = 'What is this? Search it for me.';
       send();
     }));
-    els.photoInput.addEventListener('change', () => usePhoto(els.photoInput.files && els.photoInput.files[0]));
+    els.photoInput.addEventListener('change', async () => {
+      const bill = billPick; billPick = false;
+      await usePhoto(els.photoInput.files && els.photoInput.files[0]);
+      if (bill && photo) sendBill();
+    });
     els.attachRemove.addEventListener('click', () => { photo = null; showAttach(); });
     els.goSignIn.addEventListener('click', () => { H.showScreen('settings'); setTimeout(() => $('#accountPanel').scrollIntoView({ block: 'start' }), 50); });
     addEventListener('online', () => render());
@@ -391,6 +457,6 @@
     await onAuth(window.HustlSync && window.HustlSync.session);
   }
 
-  window.HustlAI = { send, usePhoto, openLens, get log() { return log; }, get photo() { return photo; } };
+  window.HustlAI = { send, usePhoto, openLens, scanBill, get log() { return log; }, get photo() { return photo; } };
   init();
 })();

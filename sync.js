@@ -27,7 +27,7 @@
   let debounce = null;
   // Set when the database doesn't have the Daily Track additions yet (supabase-update.sql not run):
   // priorities and notes then stay on this device, and everything else keeps syncing.
-  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false;
+  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
   const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays'];
   const missingCols = new Set();
@@ -239,6 +239,19 @@
         }
       }
 
+      // 7) Money, part 2: income and repeats. Entries are up to date first, then anything newly due is added and uploaded.
+      if (!noMoney2) {
+        if (!(await pullChanged('incomes', 'id,amount,category,note,spent_on,deleted,updated_at', uid, H.mergeIncomes))
+          || !(await pullChanged('money_repeats', 'id,kind,amount,category,note,every,starts_on,deleted,updated_at', uid, H.mergeRepeats))) { noMoney2 = true; await H.runRepeats(); }
+        else {
+          await H.runRepeats();
+          await pushChanged('money_repeats', H.state.repeats, r => ({ id: r.id, user_id: uid, kind: r.kind, amount: r.amount, category: r.category, note: r.note, every: r.every,
+            starts_on: r.starts_on, deleted: !!r.deleted, updated_at: r.updated_at }), H.saveRepeats);
+          await pushChanged('incomes', H.state.incomes,
+            e => ({ id: e.id, user_id: uid, amount: e.amount, category: e.category, note: e.note, spent_on: e.spent_on, deleted: !!e.deleted, updated_at: e.updated_at }), H.saveIncomes);
+        }
+      }
+
       if (cursor) await H.store.set(cursorKey, cursor);
       lastSync = new Date().toISOString();
       await H.store.set('lastSync', lastSync);
@@ -322,11 +335,13 @@
     const onNote = ({ new: r }) => { const n = r && H.state.notes[r.kind]; if (!n || iso(r.updated_at) !== n.updated_at) schedule(150); };
     const onAlarm = ({ new: r }) => { const a = r && H.state.alarms.find(x => x.id === r.id); if (!a || iso(r.updated_at) !== a.updated_at) schedule(150); };
     const onExpense = ({ new: r }) => { const e = r && H.state.expenses.find(x => x.id === r.id); if (!e || iso(r.updated_at) !== e.updated_at) schedule(150); };
+    const onIncome = ({ new: r }) => { const e = r && H.state.incomes.find(x => x.id === r.id); if (!e || iso(r.updated_at) !== e.updated_at) schedule(150); };
+    const onRepeat = ({ new: r }) => { const e = r && H.state.repeats.find(x => x.id === r.id); if (!e || iso(r.updated_at) !== e.updated_at) schedule(150); };
     const onBudget = ({ new: r }) => { if (!r || iso(r.updated_at) !== H.state.budget.updated_at) schedule(150); };
     // One channel per table: if a table isn't set up for live updates yet, Supabase refuses that channel
     // only, and the others keep working (the 60-second refresh covers the rest).
     const caughtUp = status => { if (status === 'SUBSCRIBED' && (!lastSync || Date.now() - Date.parse(lastSync) > 5000)) schedule(150); };
-    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget]].map(([table, fn]) =>
+    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget], ['incomes', onIncome], ['money_repeats', onRepeat]].map(([table, fn]) =>
       sb.channel(`hustl-${table}-${session.user.id}`)
         .on('postgres_changes', { event: '*', schema: 'public', table, filter }, fn)
         .subscribe(caughtUp));

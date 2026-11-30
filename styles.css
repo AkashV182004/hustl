@@ -1316,3 +1316,26 @@ body.convo-open .toasts { bottom: calc(92px + var(--safe-b)) !important; }
 @media (min-width: 900px) { .search-dlg { width: min(680px, 92vw); height: min(720px, 88vh); margin: auto; border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow-3); } }
 .search-dlg::backdrop { background: rgba(20, 10, 4, .55); }
 .summary-time { max-width: 180px; }
+
+/* ---------- Money: income, balance, repeats ---------- */
+.segmented.wide.two { grid-template-columns: repeat(2, 1fr); }
+.segmented[hidden] { display: none; }
+.money-balance { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; padding: 12px 8px; border-radius: 14px; background: var(--surface-2); }
+.money-balance[hidden] { display: none; }
+.money-balance div { text-align: center; min-width: 0; }
+.money-balance span { display: block; font-size: .85rem; color: var(--muted); }
+.money-balance b { display: block; font-size: clamp(.95rem, 4.4vw, 1.15rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.money-balance[data-state="plus"] .left b { color: var(--olive); }
+.money-balance[data-state="minus"] .left b { color: #b4442a; }
+.money-coming { margin: 12px 0 0; font-weight: 600; color: var(--muted); }
+.money-repeat { flex: 1 1 150px; }
+select.field { appearance: auto; }
+.ml-item.income .ml-amt { color: var(--olive); }
+.money-add .row.end { align-items: center; }
+#moneyScan { margin-right: auto; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ml-item.income .ml-amt, :root:not([data-theme="light"]) .money-balance[data-state="plus"] .left b { color: #a9bd6a; } :root:not([data-theme="light"]) .money-balance[data-state="minus"] .left b { color: #ea8a70; } }
+:root[data-theme="dark"] .ml-item.income .ml-amt, :root[data-theme="dark"] .money-balance[data-state="plus"] .left b { color: #a9bd6a; }
+:root[data-theme="dark"] .money-balance[data-state="minus"] .left b { color: #ea8a70; }
+
+.ai-undo { margin-left: 10px; min-height: 32px; padding: 2px 12px; border: 1px solid currentColor; border-radius: 999px; background: none; color: inherit; font: inherit; font-size: .88rem; font-weight: 700; }
+.ai-undo:disabled { opacity: .5; border-color: transparent; }

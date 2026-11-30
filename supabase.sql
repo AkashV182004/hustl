@@ -856,4 +856,63 @@ $$;
 revoke all on function public.claim_morning_summaries() from public, anon, authenticated;
 grant execute on function public.claim_morning_summaries() to service_role;
 
+-- ---------------------------------------------------------------------
+-- MONEY, part 2 — income, and entries that repeat every week, month or year (rent, salary, subscriptions).
+-- The app adds each repeat's entry on its day, with an id made from the repeat and the date, so several
+-- devices can never add the same one twice. Only you can see or change yours.
+-- ---------------------------------------------------------------------
+create table if not exists public.incomes (
+  id                uuid primary key,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  amount            numeric(12, 2) not null check (amount > 0 and amount < 10000000),
+  category          text not null check (category in ('salary', 'pocket', 'business', 'gift', 'refund', 'other')),
+  note              text not null default '' check (char_length(note) <= 200),
+  spent_on          date not null,                    -- the day it came in (same name as in expenses, so both sync alike)
+  deleted           boolean not null default false,
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+create table if not exists public.money_repeats (
+  id                uuid primary key,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  kind              text not null check (kind in ('expense', 'income')),
+  amount            numeric(12, 2) not null check (amount > 0 and amount < 10000000),
+  category          text not null check (char_length(category) between 1 and 20),
+  note              text not null default '' check (char_length(note) <= 200),
+  every             text not null check (every in ('week', 'month', 'year')),
+  starts_on         date not null,
+  deleted           boolean not null default false,
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+create index if not exists incomes_user_changed_idx on public.incomes (user_id, server_updated_at);
+create index if not exists money_repeats_user_changed_idx on public.money_repeats (user_id, server_updated_at);
+
+drop trigger if exists incomes_before_write on public.incomes;
+create trigger incomes_before_write before insert or update on public.incomes
+  for each row execute function public.money_before_write();
+drop trigger if exists money_repeats_before_write on public.money_repeats;
+create trigger money_repeats_before_write before insert or update on public.money_repeats
+  for each row execute function public.money_before_write();
+
+alter table public.incomes enable row level security;
+drop policy if exists "incomes: own rows" on public.incomes;
+create policy "incomes: own rows" on public.incomes for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+alter table public.money_repeats enable row level security;
+drop policy if exists "money_repeats: own rows" on public.money_repeats;
+create policy "money_repeats: own rows" on public.money_repeats for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'incomes') then
+    alter publication supabase_realtime add table public.incomes;
+  end if;
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'money_repeats') then
+    alter publication supabase_realtime add table public.money_repeats;
+  end if;
+end $$;
+
 notify pgrst, 'reload schema';
