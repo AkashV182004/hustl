@@ -11,7 +11,7 @@
 //                            (the 30-second run is the backstop).
 //
 // ctx = { db, send(subscription, message), env: { CRON_SECRET }, now() }
-// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimLists(), claimGroups(senderId | null), claimEvenings(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
+// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimLists(), claimGroups(senderId | null), claimFriends(), claimEvenings(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
 //         userFromToken(jwt), alarmFor(id, userId) }
 
 export const CORS = {
@@ -167,6 +167,15 @@ export async function sendGroups(ctx, sender = null) {
   for (const m of groupMessages(await ctx.db.claimGroups(sender))) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(m.to), m.message);
   return sent;
 }
+export function friendMessage(e) {
+  const t = String(e.text || ''), say = { task: `Gave you a task: ${t}`, task_accepted: `Added your task: ${t}`, task_declined: `Can’t do: ${t}`, task_done: `Done ✓ ${t}`, challenge: `Invites you to ${t}` }[e.kind] || t;
+  return { kind: 'friend', go: e.kind === 'challenge' ? 'challenges' : 'given', title: e.from_name, body: e.preview ? say : 'Open Hustl to see it.', tag: e.kind === 'challenge' ? 'challenge' : 'given' };
+}
+export async function sendFriends(ctx) {
+  let sent = 0;
+  for (const e of await ctx.db.claimFriends()) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(e.user_id), friendMessage(e));
+  return sent;
+}
 // What is left, and a nudge to add the day's spending (never amounts). null = nothing to say.
 export function eveningMessage(e) {
   if (!e.tasks_left && (e.spent > 0 || !e.tasks_done)) return null;
@@ -198,6 +207,7 @@ export async function handle(req, ctx) {
     out.splits = await extra('splits', () => sendSplits(ctx));
     out.lists = await extra('lists', () => sendLists(ctx));
     out.groups = await extra('groups', () => sendGroups(ctx));
+    out.friends = await extra('friends', () => sendFriends(ctx));
     out.evenings = await extra('evenings', () => sendEvenings(ctx));
     return json(out);
   }

@@ -211,6 +211,14 @@ Track what you spend each month, in rupees.
 - **Welcome tour** (`tour.js`). **Reporting a Hustl AI answer:** ⚑ under it; admins read them in Settings.
 - **App stores:** see `store/PLAY-STORE.md`. Pictures: `node tests/make-store.mjs`.
 
+## Read aloud, study sets, pictures, replies, polls, given tasks, challenges (2.23)
+
+- **Read aloud** (`speak.js`): the phone's own voice (`speechSynthesis`).
+- **Study sets** (`study.js`, `study_decks`): flashcards with boxes and quizzes; `make_flashcards` lets Hustl AI make them from a photo.
+- **Profile pictures** (`pics.js`, `profile_pictures`): one small JPEG, downloaded only when `profiles.avatar_at` changes.
+- **Replies, reactions, deleting** (`talk.js`, `message_react`, `message_delete`) and **polls** in groups (`group_vote`).
+- **Tasks for friends** (`give.js`, `task_offers`) and **challenges** (`challenges.js`): nothing is written except through the functions.
+
 ## Hustl AI (the AI tab)
 An assistant powered by **Google Gemini** (`gemini-3.8-flash`). It sees your tasks and reminders and can add tasks,
 daily tasks and top priorities, tick things off, and set or remove reminders with alarms; every change shows as a card.

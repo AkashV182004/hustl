@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), offers: [], challenges: [], pictures: new Map(), streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -189,6 +189,49 @@ export function createFakeServer() {
           return { data: null };
         }
       }
+      if (!api.no223 && p.fn === 'message_react') {
+        const m = db.messages.find(x => x.id === p.args.p_id && (x.sender_id === uid || x.recipient_id === uid)), g = m || db.group_messages.find(x => x.id === p.args.p_id && db.groups.some(q => q.id === x.group_id && q.members.some(w => w.id === uid && w.status === 'joined')));
+        if (!g || g.deleted) return { error: { message: 'not found' } };
+        g.reactions = { ...(g.reactions || {}) }; if (p.args.p_emoji) g.reactions[uid] = p.args.p_emoji; else delete g.reactions[uid];
+        emit(m ? 'messages' : 'group_messages', 'UPDATE', { ...g, created_at: pg(g.created_at), read_at: pg(g.read_at) });
+        return { data: null };
+      }
+      if (!api.no223 && p.fn === 'message_delete') {
+        const m = db.messages.find(x => x.id === p.args.p_id && x.sender_id === uid), g = m || db.group_messages.find(x => x.id === p.args.p_id && x.sender_id === uid);
+        if (!g) return { error: { message: 'not found' } };
+        const f = g.media_path;
+        Object.assign(g, { deleted: true, body: null, media_path: null, media_type: null, reply_to: null, reactions: {}, ...(m ? {} : { poll: null, votes: {} }) });
+        emit(m ? 'messages' : 'group_messages', 'UPDATE', { ...g, created_at: pg(g.created_at), read_at: pg(g.read_at) });
+        return { data: f };
+      }
+      if (!api.no223 && (p.fn === 'group_vote' || p.fn === 'group_poll_close')) {
+        const g = db.group_messages.find(x => x.id === p.args.p_id && x.poll);
+        if (!g) return { error: { message: 'not found' } };
+        if (p.fn === 'group_poll_close') { if (g.sender_id !== uid) return { error: { message: 'not found' } }; g.poll = { ...g.poll, closed: p.args.p_closed }; }
+        else { if (g.poll.closed) return { error: { message: 'closed' } }; g.votes = { ...g.votes }; if (p.args.p_choices.length) g.votes[uid] = p.args.p_choices; else delete g.votes[uid]; }
+        emit('group_messages', 'UPDATE', { ...g, created_at: pg(g.created_at) });
+        return { data: null };
+      }
+      if (!api.no223 && p.fn === 'picture_save') { const x = db.profiles.get(uid); if (p.args.p_data) { db.pictures.set(uid, p.args.p_data); x.avatar_at = pg(tick()); } else { db.pictures.delete(uid); x.avatar_at = null; } return { data: x.avatar_at }; }
+      if (!api.no223 && (p.fn.startsWith('task_') || p.fn === 'my_offers')) {
+        const a = p.args, o = db.offers.find(x => x.id === a.p_id), nm = id => db.profiles.get(id).display_name;
+        if (p.fn === 'my_offers') return { data: db.offers.filter(x => (x.from === uid || x.to === uid) && !isBlocked(x.from, x.to)).map(x => ({ id: x.id, text: x.text, day: x.day, status: x.status, mine: x.from === uid, person: { id: x.from === uid ? x.to : x.from, name: nm(x.from === uid ? x.to : x.from) } })).reverse() };
+        if (p.fn === 'task_give') { if (!mutual(uid, a.p_to)) return { error: { message: 'not a friend' } }; if (!o) db.offers.push({ id: a.p_id, from: uid, to: a.p_to, text: a.p_text, day: a.p_day, status: 'offered' }); return { data: null }; }
+        if (p.fn === 'task_unsend') { db.offers = db.offers.filter(x => !(x.id === a.p_id && x.from === uid && x.status !== 'accepted')); return { data: null }; }
+        if (!o || o.to !== uid) return { error: { message: 'not found' } };
+        o.status = a.p_status; return { data: null };
+      }
+      if (!api.no223 && (p.fn.startsWith('challenge_') || p.fn === 'my_challenges')) {
+        const a = p.args, c = db.challenges.find(x => x.id === a.p_id), me = c && c.members.find(m => m.id === uid && m.status !== 'out'), nm = id => db.profiles.get(id).display_name;
+        if (p.fn === 'my_challenges') return { data: db.challenges.map(x => ({ x, m: x.members.find(m => m.id === uid && m.status !== 'out') })).filter(q => q.m).map(({ x, m }) => ({ id: x.id, name: x.name, icon: x.icon, starts_on: x.starts_on, days: x.days, status: m.status, owner: { id: x.owner, name: nm(x.owner) }, ...(m.status === 'joined' ? { mine: x.owner === uid, people: x.members.filter(q => q.status !== 'out').map(q => ({ id: q.id, name: nm(q.id), status: q.status, done: [...q.done].sort() })) } : {}) })) };
+        if (p.fn === 'challenge_create') { if (!c) db.challenges.push({ id: a.p_id, owner: uid, name: a.p_name, icon: a.p_icon, starts_on: a.p_starts, days: a.p_days, members: [{ id: uid, status: 'joined', done: new Set() }] }); return { data: null }; }
+        if (!c || !me) return { error: { message: 'not found' } };
+        if (p.fn === 'challenge_delete') { if (c.owner === uid) db.challenges = db.challenges.filter(x => x !== c); return { data: null }; }
+        if (p.fn === 'challenge_invite') { if (!mutual(uid, a.p_person)) return { error: { message: 'not a friend' } }; if (!c.members.some(m => m.id === a.p_person)) c.members.push({ id: a.p_person, status: 'invited', done: new Set() }); return { data: null }; }
+        if (p.fn === 'challenge_answer') { me.status = a.p_yes ? 'joined' : 'out'; return { data: null }; }
+        if (p.fn === 'challenge_remove') { c.members.find(m => m.id === a.p_person).status = 'out'; return { data: null }; }
+        if (p.fn === 'challenge_tick') { if (a.p_on) me.done.add(a.p_day); else me.done.delete(a.p_day); return { data: null }; }
+      }
       if (!api.no222 && (p.fn.startsWith('group_') || p.fn === 'my_groups')) {   // rules checked for real in tests/sql.mjs
         const a = p.args, name = id => db.profiles.get(id).display_name, g = db.groups.find(x => x.id === a.p_id), me = g && g.members.find(m => m.id === uid && m.status !== 'out'), no = m => ({ error: { code: 'P0001', message: m } });
         if (p.fn === 'my_groups') return { data: db.groups.map(x => ({ x, m: x.members.find(m => m.id === uid && m.status !== 'out') })).filter(({ x, m }) => m && !(m.status === 'invited' && isBlocked(uid, x.owner))).map(({ x, m }) => (m.status === 'invited'
@@ -339,7 +382,26 @@ export function createFakeServer() {
         return { data: null };
       }
     }
+    if (table === 'profile_pictures') {
+      if (api.no223) return { error: { code: 'PGRST205', message: "Could not find the table 'public.profile_pictures' in the schema cache" } };
+      const ids = (filters.find(f => f[0] === 'in') || [])[2] || [], together = id => db.groups.some(g => [uid, id].every(x => g.members.some(m => m.id === x && m.status === 'joined')));
+      api.picsSent = (api.picsSent || 0) + ids.length;
+      return { data: [...db.pictures].filter(([id]) => ids.includes(id) && (id === uid || ((connected(uid, id) || together(id)) && !isBlocked(uid, id)))).map(([user_id, data]) => ({ user_id, data })) };
+    }
+    if (table === 'study_decks') {
+      if (api.oldSchema || api.no223) return { error: { code: 'PGRST205', message: "Could not find the table 'public.study_decks' in the schema cache" } };
+      if (p.op === 'select') return { data: changed(table, [...db.study_decks.values()].filter(r => r.user_id === uid), p).map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
+      for (const r of [].concat(p.rows)) {
+        const ex = db.study_decks.get(r.id);
+        if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
+        if (!Array.isArray(r.cards) || r.cards.length > 200) return { error: { code: '23514', message: 'check constraint' } };
+        if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
+        db.study_decks.set(r.id, { ...r, server_updated_at: tick() }); emit(table, 'UPDATE', db.study_decks.get(r.id));
+      }
+      return { data: null };
+    }
     if (table === 'group_messages') {
+      if (api.no223 && (/reply_to|poll/.test(p.columns || '') || (p.row && ('poll' in p.row || 'reply_to' in p.row)))) return { error: { code: '42703', message: 'column group_messages.reply_to does not exist' } };
       if (api.no222) return { error: { code: 'PGRST205', message: "Could not find the table 'public.group_messages' in the schema cache" } };
       const mine = g => { const x = db.groups.find(y => y.id === g); return x && x.members.find(m => m.id === uid && m.status === 'joined'); };
       const out = m => ({ ...m, created_at: pg(m.created_at) });
@@ -352,7 +414,7 @@ export function createFakeServer() {
         const r = p.row;
         if (r.sender_id !== uid || !mine(r.group_id) || (r.media_path && !r.media_path.startsWith(`${uid}/g-${r.group_id}/`))) return rls;
         if (db.group_messages.some(m => m.id === r.id)) return { error: { code: '23505', message: 'duplicate key' } };
-        const m = { id: r.id, group_id: r.group_id, sender_id: uid, body: r.body ?? null, media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick() };
+        const m = { id: r.id, group_id: r.group_id, sender_id: uid, body: r.body ?? null, media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick(), reply_to: r.reply_to ?? null, reactions: {}, deleted: false, poll: r.poll ? { ...r.poll, closed: false } : null, votes: {} };
         db.group_messages.push(m);
         emit('group_messages', 'INSERT', out(m));
         return { data: null };
@@ -442,6 +504,7 @@ export function createFakeServer() {
       }
     }
     if (table === 'profiles') {
+      if (api.no223 && /avatar_at/.test(p.columns || '')) return { error: { code: '42703', message: 'column profiles.avatar_at does not exist' } };
       if (p.op === 'select') {
         return { data: [...db.profiles.values()].filter(x => (x.id === uid || connected(uid, x.id)) && match(x, filters)).map(x => ({ ...x })) };
       }
@@ -474,6 +537,7 @@ export function createFakeServer() {
       }
     }
     if (table === 'messages') {
+      if (api.no223 && (/reply_to/.test(p.columns || '') || (p.row && 'reply_to' in p.row))) return { error: { code: '42703', message: 'column messages.reply_to does not exist' } };
       const fresh = m => Date.parse(m.created_at) > Date.now() - WEEK;   // notes last 7 days
       const visible = m => (m.sender_id === uid || m.recipient_id === uid) && mutual(m.sender_id, m.recipient_id) && fresh(m);
       const out = m => ({ ...m, created_at: pg(m.created_at), read_at: pg(m.read_at) });
@@ -490,7 +554,7 @@ export function createFakeServer() {
         if (r.media_path && !r.media_path.startsWith(`${r.sender_id}/${r.recipient_id}/`)) return rls;
         if (db.messages.some(m => m.id === r.id)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "messages_pkey"' } };
         const m = { id: r.id, sender_id: r.sender_id, recipient_id: r.recipient_id, body: r.body ?? null,
-          media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick(), read_at: null };
+          media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick(), read_at: null, reply_to: r.reply_to ?? null, reactions: {}, deleted: false };
         db.messages.push(m);
         emit('messages', 'INSERT', out(m));
         return { data: null };

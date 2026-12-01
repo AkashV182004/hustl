@@ -88,7 +88,7 @@ await page.reload(); await page.evaluate(() => window.Hustl.ready);
 ok(await until(page, () => (window.HustlFocus.log[window.Hustl.dayKey()] || 0) === 78) && (await alarms(page)).length === 0, 'it ended while Hustl was closed: the 45 minutes are counted and the reminder is cleared');
 await page.waitForTimeout(400);
 ok(!(await page.locator('#alarmDlg').isVisible()), 'with no old alarm left ringing');
-await page.evaluate(() => { const d = document.querySelector('#focusDlg'); if (d.open) d.close(); });
+await page.evaluate(() => { const d = document.querySelector('#focusDlg'); if (d.open) d.close(); }); await page.waitForTimeout(500);   // (closing goes back in the history a moment later)
 await page.evaluate(async () => window.Hustl.store.set('focusNow', { kind: 'focus', mins: 15, ends: Date.now() - 3 * 864e5, left: null, text: 'x', taskId: null, alarmId: null }));
 await page.reload(); await page.evaluate(() => window.Hustl.ready); await page.waitForTimeout(500);
 ok(!(await page.locator('#focusDlg').isVisible()) && await page.evaluate(() => window.HustlFocus.log['2026-11-07'] === 15), 'from days ago: just counted, on its own day');

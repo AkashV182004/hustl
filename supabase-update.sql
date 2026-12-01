@@ -1,4 +1,4 @@
--- Hustl update 2.22 (voice notes, group chats, evening check-in, reporting AI answers; day plans, shared lists, streak board; category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.23 (study sets, replies, reactions, deleting, polls, tasks for friends, challenges, profile pictures; voice notes, group chats, evening check-in, reporting AI answers; day plans, shared lists, streak board; category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -1916,5 +1916,527 @@ revoke all on function public.admin_ai_report_done(uuid) from public, anon;
 grant execute on function public.ai_report(text, text, text) to authenticated;
 grant execute on function public.admin_ai_reports() to authenticated;
 grant execute on function public.admin_ai_report_done(uuid) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- STUDY SETS — flashcards; synced like goals: newer side wins, set by set. Only you can see yours.
+-- A card is { id, f: front, b: back, w: [wrong answers], box: 0…5, due: day or null }.
+-- ---------------------------------------------------------------------
+create table if not exists public.study_decks (
+  id                uuid primary key,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  title             text not null check (char_length(title) between 1 and 80),
+  cards             jsonb not null default '[]'::jsonb
+    check (case when jsonb_typeof(cards) = 'array' then jsonb_array_length(cards) <= 200 and char_length(cards::text) <= 200000 else false end),
+  deleted           boolean not null default false,
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+create index if not exists study_decks_user_changed_idx on public.study_decks (user_id, server_updated_at);
+drop trigger if exists study_decks_before_write on public.study_decks;
+create trigger study_decks_before_write before insert or update on public.study_decks
+  for each row execute function public.money_before_write();
+alter table public.study_decks enable row level security;
+drop policy if exists "study_decks: own rows" on public.study_decks;
+create policy "study_decks: own rows" on public.study_decks for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+revoke all on public.study_decks from anon;
+
+-- ---------------------------------------------------------------------
+-- REPLIES, REACTIONS, DELETING — on chat and group messages; POLLS in groups.
+-- reactions: { user id: emoji }. A deleted message keeps its place, without its words or files.
+-- ---------------------------------------------------------------------
+alter table public.messages add column if not exists reply_to uuid;
+alter table public.messages add column if not exists reactions jsonb not null default '{}'::jsonb;
+alter table public.messages add column if not exists deleted boolean not null default false;
+alter table public.group_messages add column if not exists reply_to uuid;
+alter table public.group_messages add column if not exists reactions jsonb not null default '{}'::jsonb;
+alter table public.group_messages add column if not exists deleted boolean not null default false;
+alter table public.group_messages add column if not exists poll jsonb;    -- { options: [words], multi, closed }; the question is the message
+alter table public.group_messages add column if not exists votes jsonb not null default '{}'::jsonb;   -- { user id: [option numbers] }
+-- (these checks got their names from Postgres: find whichever one still insists on words or a file)
+do $$ declare t text; c text; begin
+  foreach t in array array['messages', 'group_messages'] loop
+    for c in select conname from pg_constraint where conrelid = ('public.' || t)::regclass and contype = 'c'
+             and pg_get_constraintdef(oid) ilike '%body IS NOT NULL%' and pg_get_constraintdef(oid) not ilike '%deleted%' loop
+      execute format('alter table public.%I drop constraint %I', t, c);
+    end loop;
+    execute format('alter table public.%I drop constraint if exists %I', t, t || '_something_check');
+    execute format('alter table public.%I add constraint %I check (deleted or body is not null or media_path is not null)', t, t || '_something_check');
+  end loop;
+end $$;
+create or replace function public.poll_ok(p jsonb)
+returns boolean language plpgsql immutable set search_path = '' as $$
+declare o jsonb; s text;
+begin
+  if p is null then return true; end if;
+  if jsonb_typeof(p) is distinct from 'object' or jsonb_typeof(p -> 'options') is distinct from 'array' or char_length(p::text) > 2000 then return false; end if;
+  if jsonb_array_length(p -> 'options') not between 2 and 10 then return false; end if;
+  for o in select value from jsonb_array_elements(p -> 'options') loop
+    if jsonb_typeof(o) <> 'string' then return false; end if;
+    s := o #>> '{}';
+    if char_length(btrim(s)) not between 1 and 100 then return false; end if;
+  end loop;
+  return true;
+end $$;
+alter table public.group_messages drop constraint if exists group_messages_poll_check;
+alter table public.group_messages add constraint group_messages_poll_check check (public.poll_ok(poll) and (poll is null or body is not null or deleted));
+
+-- A new message starts without reactions, votes or a deleted mark, whatever a client sends.
+create or replace function public.messages_before_insert()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  new.created_at := now();   -- server time, never the client's
+  new.read_at := null; new.reactions := '{}'::jsonb; new.deleted := false;
+  return new;
+end $$;
+create or replace function public.group_messages_before_insert()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  new.created_at := now();   -- server time, never the client's
+  new.reactions := '{}'::jsonb; new.votes := '{}'::jsonb; new.deleted := false;
+  if new.poll is not null then new.poll := jsonb_build_object('options', new.poll -> 'options', 'multi', coalesce(new.poll -> 'multi' = 'true'::jsonb, false), 'closed', false); end if;
+  if (select count(*) from public.group_messages where sender_id = new.sender_id and created_at > now() - interval '1 minute') >= 40 then
+    raise exception 'slow down' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+revoke all on function public.group_messages_before_insert() from public, anon, authenticated;
+
+create or replace function public.message_react(p_id uuid, p_emoji text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_emoji is not null and p_emoji not in ('👍', '❤️', '😂', '😮', '😢', '🙏') then raise exception 'invalid reaction' using errcode = '22023'; end if;
+  update public.messages m set reactions = case when p_emoji is null then m.reactions - me::text else m.reactions || jsonb_build_object(me::text, p_emoji) end
+  where m.id = p_id and not m.deleted and (m.sender_id = me or m.recipient_id = me) and m.created_at > now() - interval '7 days' and public.is_mutual(m.sender_id, m.recipient_id);
+  if found then return; end if;
+  update public.group_messages m set reactions = case when p_emoji is null then m.reactions - me::text else m.reactions || jsonb_build_object(me::text, p_emoji) end
+  where m.id = p_id and not m.deleted and m.created_at > now() - interval '7 days' and m.created_at >= public.group_since(m.group_id) and not public.group_hides(m.sender_id);
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+end $$;
+
+-- Only its sender. Returns the file to remove, if there was one (the app removes it through the Storage API).
+create or replace function public.message_delete(p_id uuid)
+returns text language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); f text;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select media_path into f from public.messages where id = p_id and sender_id = me for update;
+  if found then
+    update public.messages set deleted = true, body = null, media_path = null, media_type = null, reply_to = null, reactions = '{}'::jsonb where id = p_id;
+    return f;
+  end if;
+  select media_path into f from public.group_messages where id = p_id and sender_id = me for update;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+  update public.group_messages set deleted = true, body = null, media_path = null, media_type = null, reply_to = null, reactions = '{}'::jsonb, poll = null, votes = '{}'::jsonb where id = p_id;
+  return f;
+end $$;
+
+create or replace function public.group_vote(p_id uuid, p_choices integer[])
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); m public.group_messages; c integer[];
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select * into m from public.group_messages x where x.id = p_id and x.poll is not null and not x.deleted and x.created_at > now() - interval '7 days'
+    and x.created_at >= public.group_since(x.group_id) and not public.group_hides(x.sender_id) for update;
+  if m.id is null then raise exception 'not found' using errcode = 'P0002'; end if;
+  if (m.poll ->> 'closed')::boolean then raise exception 'closed' using errcode = 'P0001'; end if;
+  select coalesce(array_agg(distinct x order by x), '{}') into c from unnest(coalesce(p_choices, '{}')) x where x >= 0 and x < jsonb_array_length(m.poll -> 'options');
+  if coalesce(array_length(c, 1), 0) <> coalesce(array_length(p_choices, 1), 0) or (not (m.poll ->> 'multi')::boolean and coalesce(array_length(c, 1), 0) > 1) then raise exception 'invalid vote' using errcode = '22023'; end if;
+  update public.group_messages set votes = case when coalesce(array_length(c, 1), 0) = 0 then votes - me::text else votes || jsonb_build_object(me::text, to_jsonb(c)) end where id = p_id;
+end $$;
+create or replace function public.group_poll_close(p_id uuid, p_closed boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  update public.group_messages set poll = poll || jsonb_build_object('closed', coalesce(p_closed, true)) where id = p_id and sender_id = auth.uid() and poll is not null and not deleted;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+end $$;
+revoke all on function public.poll_ok(jsonb) from public, anon;
+grant execute on function public.poll_ok(jsonb) to authenticated, service_role;
+revoke all on function public.message_react(uuid, text) from public, anon;
+revoke all on function public.message_delete(uuid) from public, anon;
+revoke all on function public.group_vote(uuid, integer[]) from public, anon;
+revoke all on function public.group_poll_close(uuid, boolean) from public, anon;
+grant execute on function public.message_react(uuid, text) to authenticated;
+grant execute on function public.message_delete(uuid) to authenticated;
+grant execute on function public.group_vote(uuid, integer[]) to authenticated;
+grant execute on function public.group_poll_close(uuid, boolean) to authenticated;
+
+-- Server only: the same as before, without deleted messages; a poll says so.
+create or replace function public.claim_message_pushes(p_sender uuid default null)
+returns table (sender_id uuid, recipient_id uuid, sender_name text, body text, photo boolean, preview boolean)
+language sql security definer set search_path = '' as $$
+  with fresh as (
+    insert into public.message_pushes (message_id)
+    select m.id from public.messages m
+    where m.created_at > now() - interval '10 minutes' and m.read_at is null and not m.deleted and (p_sender is null or m.sender_id = p_sender)
+      and public.is_mutual(m.sender_id, m.recipient_id)
+    on conflict do nothing
+    returning message_id
+  )
+  select m.sender_id, m.recipient_id, p.display_name, left(coalesce(m.body, case when m.media_type = 'audio' then '🎤 Voice note' end), 300), m.media_path is not null, coalesce(n.preview, true)
+  from fresh f join public.messages m on m.id = f.message_id join public.profiles p on p.id = m.sender_id
+  left join public.notify_prefs n on n.user_id = m.recipient_id
+  where coalesce(n.chat, true) order by m.created_at;
+$$;
+create or replace function public.claim_group_pushes(p_sender uuid default null)
+returns table (group_id uuid, group_name text, icon text, recipient_id uuid, sender_name text, body text, kind text, preview boolean)
+language sql security definer set search_path = '' as $$
+  with fresh as (
+    insert into public.group_message_pushes (message_id)
+    select m.id from public.group_messages m
+    where m.created_at > now() - interval '10 minutes' and not m.deleted and (p_sender is null or m.sender_id = p_sender)
+    on conflict do nothing
+    returning message_id
+  ), asked as (
+    update public.group_members q set told = true where q.status = 'invited' and not q.told and q.at > now() - interval '1 hour' returning q.group_id, q.user_id
+  )
+  select g.id, g.name, g.icon, r.user_id, p.display_name, left(case when m.poll is not null then '📊 ' else '' end || coalesce(m.body, case when m.media_type = 'audio' then '🎤 Voice note' else '📷 Photo' end), 300), 'message', coalesce(n.preview, true)
+  from fresh f join public.group_messages m on m.id = f.message_id join public.group_chats g on g.id = m.group_id join public.profiles p on p.id = m.sender_id
+  join public.group_members r on r.group_id = m.group_id and r.user_id <> m.sender_id and r.status = 'joined' and not r.muted and r.at <= m.created_at and r.read_at < m.created_at
+  left join public.notify_prefs n on n.user_id = r.user_id
+  where coalesce(n.chat, true) and not public.is_blocked(r.user_id, m.sender_id)
+  union all
+  select g.id, g.name, g.icon, a.user_id, p.display_name, null, 'invite', coalesce(n.preview, true)
+  from asked a join public.group_chats g on g.id = a.group_id join public.profiles p on p.id = g.owner_id left join public.notify_prefs n on n.user_id = a.user_id
+  where coalesce(n.chat, true) and not public.is_blocked(a.user_id, g.owner_id);
+$$;
+
+-- ---------------------------------------------------------------------
+-- TASKS GIVEN TO A FRIEND — they add it to their list or say no; the giver sees whether it's done. Only the functions touch this.
+-- ---------------------------------------------------------------------
+create table if not exists public.task_offers (
+  id         uuid primary key,                                              -- also the id of the task once it's accepted
+  from_id    uuid not null references public.profiles (id) on delete cascade,
+  to_id      uuid not null references public.profiles (id) on delete cascade,
+  text       text not null check (char_length(text) between 1 and 200),
+  day        date not null,
+  status     text not null default 'offered' check (status in ('offered', 'accepted', 'declined', 'done')),
+  told       text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  changed_at timestamptz not null default now(),
+  check (from_id <> to_id)
+);
+create index if not exists task_offers_from_idx on public.task_offers (from_id, created_at);
+create index if not exists task_offers_to_idx on public.task_offers (to_id, created_at);
+
+-- ---------------------------------------------------------------------
+-- CHALLENGES — "30 days of walking", together: each ticks their own days. Only the functions touch these tables.
+-- ---------------------------------------------------------------------
+create table if not exists public.challenges (
+  id         uuid primary key,
+  owner_id   uuid not null references public.profiles (id) on delete cascade,
+  name       text not null check (char_length(name) between 1 and 60),
+  icon       text not null default '🏆' check (char_length(icon) between 1 and 8),
+  starts_on  date not null,
+  days       integer not null check (days between 3 and 100),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.challenge_members (
+  challenge_id uuid not null references public.challenges (id) on delete cascade,
+  user_id      uuid not null references public.profiles (id) on delete cascade,
+  status       text not null check (status in ('invited', 'joined', 'out')),
+  at           timestamptz not null default now(),
+  primary key (challenge_id, user_id)
+);
+create table if not exists public.challenge_days (
+  challenge_id uuid not null,
+  user_id      uuid not null,
+  day          date not null,
+  primary key (challenge_id, user_id, day),
+  foreign key (challenge_id, user_id) references public.challenge_members (challenge_id, user_id) on delete cascade
+);
+create index if not exists challenges_owner_idx on public.challenges (owner_id);
+create index if not exists challenge_members_user_idx on public.challenge_members (user_id);
+-- News waiting to be sent as notifications; gone once sent.
+create table if not exists public.friend_events (
+  id      bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  from_id uuid not null references public.profiles (id) on delete cascade,
+  kind    text not null check (kind in ('task', 'task_accepted', 'task_declined', 'task_done', 'challenge')),
+  text    text not null,
+  at      timestamptz not null default now()
+);
+create index if not exists friend_events_user_idx on public.friend_events (user_id);
+create index if not exists friend_events_from_idx on public.friend_events (from_id);
+alter table public.task_offers enable row level security;
+alter table public.challenges enable row level security;
+alter table public.challenge_members enable row level security;
+alter table public.challenge_days enable row level security;
+alter table public.friend_events enable row level security;
+revoke all on public.task_offers, public.challenges, public.challenge_members, public.challenge_days, public.friend_events from public, anon, authenticated;
+
+create or replace function public.task_give(p_id uuid, p_to uuid, p_text text, p_day date)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); t text := left(btrim(regexp_replace(coalesce(p_text, ''), '\s+', ' ', 'g')), 200);
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-give:' || me::text));
+  if exists (select 1 from public.task_offers where id = p_id) then
+    if exists (select 1 from public.task_offers where id = p_id and from_id = me) then return; end if;
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if exists (select 1 from public.tasks where id = p_id) then raise exception 'not allowed' using errcode = '42501'; end if;   -- its id becomes the task's
+  if p_to is null or p_to = me or not public.is_mutual(me, p_to) then raise exception 'not a friend' using errcode = '42501'; end if;
+  if t = '' or p_day is null or p_day < current_date - 1 or p_day > current_date + 366 then raise exception 'invalid task' using errcode = '22023'; end if;
+  if (select count(*) from public.task_offers where from_id = me and created_at > now() - interval '1 day') >= 30
+     or (select count(*) from public.task_offers where from_id = me and to_id = p_to and status = 'offered') >= 10 then raise exception 'too many' using errcode = 'P0001'; end if;
+  insert into public.task_offers (id, from_id, to_id, text, day, told) values (p_id, me, p_to, t, p_day, '{task}');
+  insert into public.friend_events (user_id, from_id, kind, text) values (p_to, me, 'task', t);
+end $$;
+-- The friend: 'accepted', 'declined', 'done' (or 'accepted' again, if it was unticked).
+create or replace function public.task_answer(p_id uuid, p_status text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); o public.task_offers; k text := 'task_' || p_status;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select * into o from public.task_offers where id = p_id and to_id = me for update;
+  if o.id is null or p_status is null or p_status not in ('accepted', 'declined', 'done') then raise exception 'not found' using errcode = 'P0002'; end if;
+  if o.status = p_status then return; end if;
+  if o.status = 'declined' or (p_status = 'declined' and o.status = 'done') or (p_status = 'done' and o.status = 'offered') then raise exception 'not allowed' using errcode = '42501'; end if;
+  update public.task_offers set status = p_status, changed_at = now(), told = case when k = any (told) then told else told || k end where id = p_id;
+  if not (k = any (o.told)) and public.is_mutual(me, o.from_id) then
+    insert into public.friend_events (user_id, from_id, kind, text) values (o.from_id, me, k, o.text);
+  end if;
+end $$;
+-- The giver takes it back while nobody has answered, or clears it from their list.
+create or replace function public.task_unsend(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  delete from public.task_offers where id = p_id and from_id = auth.uid() and status <> 'accepted';
+end $$;
+create or replace function public.my_offers()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', o.id, 'text', o.text, 'day', o.day, 'status', o.status, 'mine', o.from_id = auth.uid(), 'at', o.created_at,
+      'person', jsonb_build_object('id', p.id, 'name', p.display_name)) order by o.created_at desc), '[]'::jsonb)
+  from (select * from public.task_offers x where (x.from_id = auth.uid() or x.to_id = auth.uid()) and x.created_at > now() - interval '60 days' order by x.created_at desc limit 200) o
+  join public.profiles p on p.id = case when o.from_id = auth.uid() then o.to_id else o.from_id end
+  where not public.is_blocked(auth.uid(), p.id);
+$$;
+
+create or replace function public.challenge_create(p_id uuid, p_name text, p_icon text, p_starts date, p_days integer)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-challenge:' || me::text));
+  if exists (select 1 from public.challenges where id = p_id) then
+    if exists (select 1 from public.challenges where id = p_id and owner_id = me) then return; end if;
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if (select count(*) from public.challenges where owner_id = me) >= 20 then raise exception 'too many challenges' using errcode = 'P0001'; end if;
+  if p_starts is null or p_starts < current_date - 2 or p_starts > current_date + 60 then raise exception 'invalid start' using errcode = '22023'; end if;
+  insert into public.challenges (id, owner_id, name, icon, starts_on, days) values (p_id, me, btrim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g')), coalesce(p_icon, '🏆'), p_starts, p_days);
+  insert into public.challenge_members (challenge_id, user_id, status) values (p_id, me, 'joined');
+end $$;
+create or replace function public.challenge_delete(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  delete from public.challenges where id = p_id and owner_id = auth.uid();
+end $$;
+create or replace function public.challenge_invite(p_id uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); c public.challenges;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select * into c from public.challenges where id = p_id and owner_id = me for update;
+  if c.id is null then raise exception 'not found' using errcode = 'P0002'; end if;
+  if p_person is null or p_person = me or not public.is_mutual(me, p_person) then raise exception 'not a friend' using errcode = '42501'; end if;
+  if exists (select 1 from public.challenge_members where challenge_id = p_id and user_id = p_person and status <> 'out') then return; end if;
+  if exists (select 1 from public.challenge_members where challenge_id = p_id and user_id = p_person and at > now() - interval '1 hour') then raise exception 'asked already' using errcode = 'P0001'; end if;
+  if (select count(*) from public.challenge_members where challenge_id = p_id and status <> 'out') >= 20 then raise exception 'challenge full' using errcode = 'P0001'; end if;
+  if (select count(*) from public.challenge_members m join public.challenges x on x.id = m.challenge_id where x.owner_id = me and m.user_id <> me and m.at > now() - interval '1 day') >= 60 then raise exception 'too many invites' using errcode = 'P0001'; end if;
+  insert into public.challenge_members (challenge_id, user_id, status) values (p_id, p_person, 'invited') on conflict (challenge_id, user_id) do update set status = 'invited', at = now();
+  insert into public.friend_events (user_id, from_id, kind, text) values (p_person, me, 'challenge', c.icon || ' ' || c.name);
+end $$;
+create or replace function public.challenge_answer(p_id uuid, p_yes boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-challenge:' || me::text));
+  if not exists (select 1 from public.challenge_members where challenge_id = p_id and user_id = me and status <> 'out') then raise exception 'not found' using errcode = 'P0002'; end if;
+  if p_yes is true and (select count(*) from public.challenge_members where user_id = me and status = 'joined') >= 50 then raise exception 'too many challenges' using errcode = 'P0001'; end if;
+  update public.challenge_members set status = case when p_yes is true then 'joined' else 'out' end, at = now() where challenge_id = p_id and user_id = me and status = 'invited';
+end $$;
+create or replace function public.challenge_remove(p_id uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); boss uuid;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select owner_id into boss from public.challenges where id = p_id;
+  if boss is null or p_person is null or p_person = boss or not (me = boss or p_person = me) then raise exception 'not allowed' using errcode = '42501'; end if;
+  update public.challenge_members set status = 'out', at = now() where challenge_id = p_id and user_id = p_person and status <> 'out';
+end $$;
+-- My own day, ticked or not: today or the few days before (a phone can have been offline), inside the challenge.
+create or replace function public.challenge_tick(p_id uuid, p_day date, p_on boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); c public.challenges;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select x.* into c from public.challenges x join public.challenge_members m on m.challenge_id = x.id where x.id = p_id and m.user_id = me and m.status = 'joined';
+  if c.id is null then raise exception 'not found' using errcode = 'P0002'; end if;
+  if p_day is null or p_day < c.starts_on or p_day >= c.starts_on + c.days or p_day > current_date + 1 or p_day < current_date - 4 then raise exception 'invalid day' using errcode = '22023'; end if;
+  if p_on is true then insert into public.challenge_days (challenge_id, user_id, day) values (p_id, me, p_day) on conflict do nothing;
+  else delete from public.challenge_days where challenge_id = p_id and user_id = me and day = p_day; end if;
+end $$;
+create or replace function public.my_challenges()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(z.j order by z.starts_on desc, z.created_at desc), '[]'::jsonb) from (
+    select c.starts_on, c.created_at, case when m.status = 'invited' then
+      jsonb_build_object('id', c.id, 'name', c.name, 'icon', c.icon, 'starts_on', c.starts_on, 'days', c.days, 'status', 'invited', 'owner', jsonb_build_object('id', c.owner_id, 'name', o.display_name))
+    else
+      jsonb_build_object('id', c.id, 'name', c.name, 'icon', c.icon, 'starts_on', c.starts_on, 'days', c.days, 'status', 'joined', 'mine', c.owner_id = auth.uid(), 'owner', jsonb_build_object('id', c.owner_id, 'name', o.display_name),
+        'people', (select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.display_name, 'status', q.status,
+            'done', (select coalesce(jsonb_agg(d.day order by d.day), '[]'::jsonb) from public.challenge_days d where d.challenge_id = c.id and d.user_id = p.id)) order by (p.id = c.owner_id) desc, p.display_name)
+          from public.challenge_members q join public.profiles p on p.id = q.user_id where q.challenge_id = c.id and q.status <> 'out' and (p.id = auth.uid() or not public.is_blocked(auth.uid(), p.id))))
+    end as j
+    from public.challenge_members m join public.challenges c on c.id = m.challenge_id join public.profiles o on o.id = c.owner_id
+    where m.user_id = auth.uid() and c.starts_on + c.days > current_date - 60 and (m.status = 'joined' or m.status = 'invited' and not public.is_blocked(auth.uid(), c.owner_id))
+    limit 80
+  ) z;
+$$;
+
+-- Blocking someone: out of each other's challenges, and unanswered tasks are gone.
+create or replace function public.friends_after_block()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  update public.challenge_members m set status = 'out', at = now() from public.challenges c
+  where c.id = m.challenge_id and m.status <> 'out' and ((c.owner_id = new.blocker_id and m.user_id = new.blocked_id) or (c.owner_id = new.blocked_id and m.user_id = new.blocker_id));
+  update public.task_offers o set status = 'declined', changed_at = now()
+  where o.status = 'offered' and ((o.from_id = new.blocker_id and o.to_id = new.blocked_id) or (o.from_id = new.blocked_id and o.to_id = new.blocker_id));
+  return new;
+end $$;
+revoke all on function public.friends_after_block() from public, anon, authenticated;
+drop trigger if exists blocks_leave_challenges on public.blocks;
+create trigger blocks_leave_challenges after insert on public.blocks for each row execute function public.friends_after_block();
+
+-- Server only: news about tasks and challenges to send (under the same switch as chat notifications); each is handed out once.
+create or replace function public.claim_friend_events()
+returns table (user_id uuid, kind text, from_name text, text text, preview boolean)
+language sql security definer set search_path = '' as $$
+  with gone as (delete from public.friend_events e where e.id > 0 returning e.*)
+  select g.user_id, g.kind, p.display_name, g.text, coalesce(n.preview, true)
+  from gone g join public.profiles p on p.id = g.from_id left join public.notify_prefs n on n.user_id = g.user_id
+  where g.at > now() - interval '1 hour' and coalesce(n.chat, true) and not public.is_blocked(g.user_id, g.from_id)
+  order by g.id;
+$$;
+revoke all on function public.claim_friend_events() from public, anon, authenticated;
+grant execute on function public.claim_friend_events() to service_role;
+revoke all on function public.task_give(uuid, uuid, text, date) from public, anon;
+revoke all on function public.task_answer(uuid, text) from public, anon;
+revoke all on function public.task_unsend(uuid) from public, anon;
+revoke all on function public.my_offers() from public, anon;
+revoke all on function public.challenge_create(uuid, text, text, date, integer) from public, anon;
+revoke all on function public.challenge_delete(uuid) from public, anon;
+revoke all on function public.challenge_invite(uuid, uuid) from public, anon;
+revoke all on function public.challenge_answer(uuid, boolean) from public, anon;
+revoke all on function public.challenge_remove(uuid, uuid) from public, anon;
+revoke all on function public.challenge_tick(uuid, date, boolean) from public, anon;
+revoke all on function public.my_challenges() from public, anon;
+grant execute on function public.task_give(uuid, uuid, text, date) to authenticated;
+grant execute on function public.task_answer(uuid, text) to authenticated;
+grant execute on function public.task_unsend(uuid) to authenticated;
+grant execute on function public.my_offers() to authenticated;
+grant execute on function public.challenge_create(uuid, text, text, date, integer) to authenticated;
+grant execute on function public.challenge_delete(uuid) to authenticated;
+grant execute on function public.challenge_invite(uuid, uuid) to authenticated;
+grant execute on function public.challenge_answer(uuid, boolean) to authenticated;
+grant execute on function public.challenge_remove(uuid, uuid) to authenticated;
+grant execute on function public.challenge_tick(uuid, date, boolean) to authenticated;
+grant execute on function public.my_challenges() to authenticated;
+
+-- ---------------------------------------------------------------------
+-- PROFILE PICTURES — one small JPEG each. Seen by you, people you follow or who follow you, and people in a group, list or
+-- challenge with you; never across a block. profiles.avatar_at says when it last changed, so it is downloaded only then.
+-- ---------------------------------------------------------------------
+alter table public.profiles add column if not exists avatar_at timestamptz;
+create table if not exists public.profile_pictures (
+  user_id uuid primary key references public.profiles (id) on delete cascade,
+  data    text not null check (char_length(data) between 100 and 40000 and data ~ '^/9j/[A-Za-z0-9+/]+={0,2}$')   -- base64 of a JPEG
+);
+alter table public.profile_pictures enable row level security;
+revoke all on public.profile_pictures from public, anon, authenticated;
+grant select on public.profile_pictures to authenticated;
+create or replace function public.sees_picture(p_user uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select p_user = auth.uid() or (not public.is_blocked(auth.uid(), p_user) and (
+    exists (select 1 from public.follows f where (f.follower_id = auth.uid() and f.followee_id = p_user) or (f.follower_id = p_user and f.followee_id = auth.uid()))
+    or exists (select 1 from public.group_members x join public.group_members y on y.group_id = x.group_id where x.user_id = auth.uid() and y.user_id = p_user and x.status = 'joined' and y.status = 'joined')
+    or exists (select 1 from public.shared_list_members x join public.shared_list_members y on y.list_id = x.list_id where x.user_id = auth.uid() and y.user_id = p_user and x.status = 'joined' and y.status = 'joined')
+    or exists (select 1 from public.challenge_members x join public.challenge_members y on y.challenge_id = x.challenge_id where x.user_id = auth.uid() and y.user_id = p_user and x.status = 'joined' and y.status = 'joined')));
+$$;
+revoke all on function public.sees_picture(uuid) from public, anon;
+grant execute on function public.sees_picture(uuid) to authenticated;
+drop policy if exists "profile_pictures: people I know" on public.profile_pictures;
+create policy "profile_pictures: people I know" on public.profile_pictures for select to authenticated using (public.sees_picture(user_id));
+create or replace function public.picture_save(p_data text)
+returns timestamptz language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); t timestamptz := clock_timestamp();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_data is null then
+    delete from public.profile_pictures where user_id = me;
+    update public.profiles set avatar_at = null where id = me;
+    return null;
+  end if;
+  insert into public.profile_pictures (user_id, data) values (me, p_data) on conflict (user_id) do update set data = excluded.data;
+  update public.profiles set avatar_at = t where id = me;
+  return t;
+end $$;
+revoke all on function public.picture_save(text) from public, anon;
+grant execute on function public.picture_save(text) to authenticated;
+
+-- Reporting someone: also from a challenge you are both in; without deleted messages.
+create or replace function public.report_user(p_id uuid, p_reason text, p_details text, p_include boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); chat jsonb := '[]'::jsonb;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_id is null or p_id = me then raise exception 'no such person' using errcode = '22023'; end if;
+  -- only someone you have actually dealt with: a follow, a chat, a group, a challenge, a task, or someone you blocked
+  if not exists (select 1 from public.follows where (follower_id = me and followee_id = p_id) or (follower_id = p_id and followee_id = me))
+     and not exists (select 1 from public.messages where (sender_id = me and recipient_id = p_id) or (sender_id = p_id and recipient_id = me))
+     and not exists (select 1 from public.group_members x join public.group_members y on y.group_id = x.group_id where x.user_id = me and y.user_id = p_id and x.status = 'joined' and y.status <> 'invited')
+     and not exists (select 1 from public.challenge_members x join public.challenge_members y on y.challenge_id = x.challenge_id where x.user_id = me and y.user_id = p_id and x.status = 'joined' and y.status <> 'invited')
+     and not exists (select 1 from public.task_offers where to_id = me and from_id = p_id)
+     and not exists (select 1 from public.blocks where blocker_id = me and blocked_id = p_id) then
+    raise exception 'no such person' using errcode = '22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-report:' || me::text));
+  if exists (select 1 from public.reports where reporter_id = me and reported_id = p_id and created_at > now() - interval '1 day') then
+    return jsonb_build_object('ok', false, 'error', 'already');
+  end if;
+  if (select count(*) from public.reports where reporter_id = me and created_at > now() - interval '1 day') >= 10 then
+    return jsonb_build_object('ok', false, 'error', 'too_many');
+  end if;
+  if p_include then
+    select coalesce(jsonb_agg(jsonb_build_object('from', case when m.sender_id = me then 'reporter' else 'reported' end,
+             'at', m.created_at, 'text', m.body, 'photo', m.media_path) order by m.created_at), '[]'::jsonb) into chat
+      from (select * from (
+              select x.sender_id, x.created_at, coalesce(x.body, case when x.media_type = 'audio' then '🎤 Voice note' end) as body, x.media_path
+              from public.messages x where not x.deleted and ((x.sender_id = me and x.recipient_id = p_id) or (x.sender_id = p_id and x.recipient_id = me))
+              union all
+              select y.sender_id, y.created_at, coalesce(y.body, case when y.media_type = 'audio' then '🎤 Voice note' end), y.media_path
+              from public.group_messages y where not y.deleted and y.sender_id = p_id and y.created_at >= public.group_since(y.group_id)) both_
+            order by created_at desc limit 30) m;
+  end if;
+  insert into public.reports (reporter_id, reported_id, reason, details, messages)
+  values (me, p_id, p_reason, left(btrim(coalesce(p_details, '')), 500), chat);
+  return jsonb_build_object('ok', true);
+end $$;
+revoke all on function public.report_user(uuid, text, text, boolean) from public, anon;
+grant execute on function public.report_user(uuid, text, text, boolean) to authenticated;
+
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'study_decks') then
+    alter publication supabase_realtime add table public.study_decks;
+  end if;
+end $$;
 
 notify pgrst, 'reload schema';

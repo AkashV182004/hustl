@@ -70,7 +70,8 @@
       const medal = p.streak > 0 ? ['🥇', '🥈', '🥉'][rank - 1] : null, r = el('span', 'streak-rank', medal || String(rank));
       r.setAttribute('aria-label', `Place ${rank}`);
       tx.append(el('b', '', p.name), el('small', 'muted', [`best ${p.best}`, `${p.week} of the last 7 days`, p.streak === 0 ? '' : p.today ? 'done today ✓' : 'not yet today'].filter(Boolean).join(' · ')));
-      b.append(r, tx, el('span', 'streak-n', `${p.streak > 0 ? '🔥 ' : ''}${p.streak} ${p.streak === 1 ? 'day' : 'days'}`));
+      const av = window.HustlChat.tools.avatarEl({ id: p.id, display_name: p.mine ? (window.HustlChat.me || {}).display_name || 'You' : p.name }); av.classList.add('small');
+      b.append(r, av, tx, el('span', 'streak-n', `${p.streak > 0 ? '🔥 ' : ''}${p.streak} ${p.streak === 1 ? 'day' : 'days'}`));
       if (!p.mine) { b.type = 'button'; b.setAttribute('aria-label', `${p.name}: ${p.streak} days. Open chat`); b.addEventListener('click', () => { window.HustlLists.setTab('chats'); window.HustlChat.open(p.id); }); }
       li.append(b);
       return li;

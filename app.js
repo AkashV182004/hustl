@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.22.0';
+  const APP_VERSION = '2.23.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -110,6 +110,7 @@
     budget: { monthly: 0, updated_at: null },   // monthly spending budget (0 = none); cats: { food: 5000 } per category
     goals: [],          // savings goals: { id, name, target, due_on, deleted, updated_at }
     goalMoves: [],      // money put into a goal or taken out: { id, goal_id, amount (+/-), moved_on, deleted, updated_at }
+    decks: [],          // study sets: { id, title, cards, deleted, updated_at } (study.js)
     plans: [],          // day plans: { day: 'YYYY-MM-DD', blocks, updated_at } (planner.js)
   };
   const PRIORITY_MAX = 6;   // Top Priorities has six lines
@@ -210,7 +211,8 @@
   const isDone = t => !!t.done_at && (!t.daily || dayKey(new Date(t.done_at)) === dayKey());
   const openPriorities = () => todayTasks().filter(t => t.priority && !isDone(t)).length;
 
-  async function addTask(text, { priority = false, daily = false, day = null, weekdays = null, tag = null, steps = null } = {}) {
+  async function addTask(text, { priority = false, daily = false, day = null, weekdays = null, tag = null, steps = null, id = null } = {}) {
+    if (id) { const had = state.tasks.find(x => x.id === id); if (had) return had; }   // a task from a friend keeps its id
     text = String(text || '').trim().slice(0, 500);
     if (!text) return null;
     const mask = cleanMask(weekdays);
@@ -218,7 +220,7 @@
     day = cleanDay(day);
     if (!day || day < dayKey()) day = dayKey();
     const ts = nowISO();
-    const t = { id: uuid(), text, created_at: ts, done_at: null, updated_at: ts, deleted: false, priority: !!priority,
+    const t = { id: id || uuid(), text, created_at: ts, done_at: null, updated_at: ts, deleted: false, priority: !!priority,
       daily: !!daily, day: daily ? null : day, weekdays: daily ? mask : null, subtasks: cleanSteps(steps), pos: null, tag: cleanTag(tag) };
     state.tasks.unshift(t);
     sortTasks();
@@ -897,6 +899,39 @@
     return typeof r.goal_id === 'string' && isFinite(a) && a && Math.abs(a) <= MAX_AMOUNT && day ? { goal_id: r.goal_id, amount: a, moved_on: day } : null;
   }, saveGoalMoves, server);
 
+  /* ---------------- Study sets ---------------- */
+  // A card: { id, f: front, b: back, w: [wrong answers], box: 0…5, due: day or null }.
+  const saveDecks = () => store.set('decks', state.decks);
+  const cleanCards = v => (Array.isArray(v) ? v : []).filter(c => c && String(c.f ?? '').trim() && String(c.b ?? '').trim()).slice(0, 200).map(c => ({ id: typeof c.id === 'string' && c.id ? c.id.slice(0, 12) : shortId(), f: String(c.f).trim().slice(0, 300), b: String(c.b).trim().slice(0, 300),
+    w: (Array.isArray(c.w) ? c.w : []).map(x => String(x ?? '').trim().slice(0, 150)).filter(Boolean).slice(0, 3), box: Math.min(5, Math.max(0, Math.round(Number(c.box)) || 0)), due: cleanDay(c.due) }));
+  async function addDeck(title, cards, { empty = false } = {}) {
+    const d = { id: uuid(), title: String(title || '').trim().slice(0, 80) || 'Study set', cards: cleanCards(cards), deleted: false, updated_at: nowISO() };
+    if (!d.cards.length && !empty) return null;
+    state.decks.push(d);
+    await saveDecks(); emit('decks', [d]);
+    return d;
+  }
+  async function changeDeck(id, changes) {
+    const d = state.decks.find(x => x.id === id);
+    if (!d) return null;
+    Object.assign(d, changes, changes.cards ? { cards: cleanCards(changes.cards) } : {}, { updated_at: nowISO() });
+    await saveDecks(); emit('decks', [d]);
+    return d;
+  }
+  async function mergeDecks(rows = [], { server = false } = {}) {
+    let changed = false, marked = false;
+    for (const r of rows) {
+      if (!r || typeof r.id !== 'string' || !r.updated_at || !String(r.title || '').trim()) continue;
+      const c = { id: r.id, title: String(r.title).trim().slice(0, 80), cards: cleanCards(r.cards), deleted: !!r.deleted, updated_at: new Date(r.updated_at).toISOString() };
+      let d = state.decks.find(x => x.id === c.id);
+      if (!d) { state.decks.push(d = c); changed = true; } else if (c.updated_at > d.updated_at) { Object.assign(d, c); changed = true; }
+      if (server && markSynced(d, c.updated_at)) marked = true;
+    }
+    if (changed || marked) await saveDecks();
+    if (changed) emit('decks-merged', null);
+    return changed;
+  }
+
   /* ---------------- Day plans ---------------- */
   // One per day, saved here first and synced as a whole (last write wins by updated_at). Blocks are described in planner.js.
   const PLAN_MAX = 40, UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -938,7 +973,7 @@
     const owner = (await store.get('privateOwner', null)) || (await store.get('syncOwner', null));
     if (owner === uid) { if (!(await store.get('privateOwner', null))) await store.set('privateOwner', uid); return false; }
     if (owner) {
-      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans });
+      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans, decks: state.decks });
       const mine = await store.get('stash:' + uid, null) || {};
       state.alarms = Array.isArray(mine.alarms) ? mine.alarms : [];
       state.expenses = Array.isArray(mine.expenses) ? mine.expenses : [];
@@ -948,11 +983,12 @@
       state.goals = Array.isArray(mine.goals) ? mine.goals : [];
       state.goalMoves = Array.isArray(mine.goalMoves) ? mine.goalMoves : [];
       state.plans = Array.isArray(mine.plans) ? mine.plans : [];
-      await Promise.all([saveAlarms(), saveExpenses(), saveIncomes(), saveRepeats(), saveBudget(), saveGoals(), saveGoalMoves(), savePlans()]);
+      state.decks = Array.isArray(mine.decks) ? mine.decks : [];
+      await Promise.all([saveAlarms(), saveExpenses(), saveIncomes(), saveRepeats(), saveBudget(), saveGoals(), saveGoalMoves(), savePlans(), saveDecks()]);
       await learnIds();
       if (ringing) closeAlarm();
       renderAlarms(); scheduleAlarms();
-      emit('expenses-merged', null); emit('plans-merged', null);
+      emit('expenses-merged', null); emit('plans-merged', null); emit('decks-merged', null);
     }
     await store.set('privateOwner', uid);
     return !!owner;
@@ -1126,7 +1162,7 @@
     }
     if (q.get('chat')) { const id = q.get('chat'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'chat', id }; return; }
     if (q.get('group')) { const id = q.get('group'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'groups', id }; return; }
-    if (['splits', 'bills', 'lists', 'evening'].includes(q.get('go'))) { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
+    if (['splits', 'bills', 'lists', 'evening', 'given', 'challenges'].includes(q.get('go'))) { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
     if (q.get('go') === 'reports') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'reports' }; return; }
     if (!q.get('alarm') || !['done', 'snooze'].includes(q.get('do'))) return;
     pendingAlarmAction = { id: q.get('alarm'), action: q.get('do') };
@@ -1557,7 +1593,7 @@
   /* ---------------- Backup ---------------- */
   function exportJSON() {
     const data = { app: 'hustl', version: 2, exported_at: nowISO(), tasks: state.tasks, log: state.log, notes: state.notes, alarms: state.alarms,
-      expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans };
+      expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans, decks: state.decks };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `hustl-backup-${dayKey()}.json`;
@@ -1580,6 +1616,7 @@
       if (Array.isArray(data.goals)) await mergeGoals(data.goals);
       if (Array.isArray(data.goalMoves)) await mergeGoalMoves(data.goalMoves);
       if (Array.isArray(data.plans)) await mergePlans(data.plans);
+      if (Array.isArray(data.decks)) await mergeDecks(data.decks);
       if (data.notes && typeof data.notes === 'object') await mergeNotes(NOTE_KINDS.map(kind => ({ kind, ...(data.notes[kind] || {}) })));
       toast(`Imported ${r.tasks} task${r.tasks === 1 ? '' : 's'} 🎶`);
     } catch { toast("Couldn't read that backup file."); }
@@ -1979,6 +2016,7 @@
       }));
     };
     te.newTag.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); const t = cleanTag(te.newTag.value); if (t) { teTag = t; te.newTag.value = ''; teDrawTags(); } } });
+    $('#taskEditGive').addEventListener('click', () => { const t = state.tasks.find(x => x.id === teId); te.dlg.close(); if (t && window.HustlGive) window.HustlGive.open(t); });
     te.focus.addEventListener('click', () => { const t = state.tasks.find(x => x.id === teId); te.dlg.close(); if (t && window.HustlFocus) window.HustlFocus.open(t); });
     const teKind = k => {
       teNow = k;
@@ -2086,12 +2124,12 @@
         if (m.data && m.data.kind === 'summary') toast(`${m.data.title}: ${String(m.data.body || '').split('\n')[0]}`, { duration: 8000 });
         if (m.data && ['chat', 'group', 'evening'].includes(m.data.kind)) { emit('push', m.data); return; }   // chat.js fetches it (and shows it, unless that chat is open)
         if (m.data && m.data.kind === 'report') { toast('⚑ ' + m.data.body, { duration: 8000 }); emit('push', m.data); return; }
-        if (m.data && ['bill', 'split', 'list'].includes(m.data.kind)) { toast(`${m.data.title}: ${m.data.body}`, { duration: 8000 }); emit('push', m.data); return; }
+        if (m.data && ['bill', 'split', 'list', 'friend'].includes(m.data.kind)) { toast(`${m.data.title}: ${m.data.body}`, { duration: 8000 }); emit('push', m.data); return; }
         scheduleAlarms();
         if (window.HustlSync) window.HustlSync.syncNow();
         return;
       }
-      if (['chat', 'reports', 'splits', 'bills', 'lists', 'groups', 'evening'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
+      if (['chat', 'reports', 'splits', 'bills', 'lists', 'groups', 'evening', 'given', 'challenges'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
       if (m.type !== 'alarm' || !m.id) return;
       if (ringing === m.id) closeAlarm();
       if (m.action === 'done') await completeAlarm(m.id);
@@ -2202,6 +2240,8 @@
     const [goals, goalMoves] = await Promise.all([store.get('goals', []), store.get('goalMoves', [])]);
     state.goals = Array.isArray(goals) ? goals : [];
     state.goalMoves = Array.isArray(goalMoves) ? goalMoves : [];
+    const decks = await store.get('decks', []);
+    state.decks = Array.isArray(decks) ? decks : [];
     const plans = await store.get('plans', []);
     state.plans = (Array.isArray(plans) ? plans : []).filter(p => p && cleanDay(p.day) && Array.isArray(p.blocks) && p.updated_at && !oldPlan(p.day));
     await learnIds();
@@ -2234,7 +2274,7 @@
     version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, completeAlarm, repeatTime, repeatText, deleteAlarm, editTask, toggleStep, moveTask, stepCount, stepDone, tagColor, cleanTag, usedTags, order, dropAlarm, chime, buzz, setFilter, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
     EXPENSE_CATS, INCOME_CATS, addMoney, changeMoney, addIncome, mergeIncomes, addRepeat, changeRepeat, stopRepeat, mergeRepeats, runRepeats, repeatDays, nextRepeat, saveIncomes, saveRepeats, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount, payRepeat, isPaid, nextDue, madeId, myTz,
-    addGoal, changeGoal, moveGoal, undoMove, goalSaved, mergeGoals, mergeGoalMoves, saveGoals, saveGoalMoves, planFor, setPlan, mergePlans, savePlans,
+    addGoal, changeGoal, moveGoal, undoMove, goalSaved, mergeGoals, mergeGoalMoves, saveGoals, saveGoalMoves, planFor, setPlan, mergePlans, savePlans, addDeck, changeDeck, mergeDecks, saveDecks,
     takeOpen: type => { const o = openLater; if (!o || o.type !== type) return null; openLater = null; return o; },
     on: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     ready: new Promise(res => addEventListener('hustl:ready', res, { once: true })),

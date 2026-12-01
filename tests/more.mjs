@@ -110,7 +110,7 @@ await t.click('.radio-key[data-screen="settings"]'); await t.click('#tourAgain')
 console.log('\n▶ reporting an answer');
 fake.ai = () => ({ json: { text: 'Something bad', actions: [] } });
 await a.click('.radio-key[data-screen="ai"]'); await a.fill('#aiText', 'my question'); await a.click('#aiSend'); await until(a, () => document.querySelector('#aiLog').textContent.includes('Something bad'));
-await a.locator('.ai-flag').click(); await a.locator('#aiFlagForm [type=submit]').click(); ok(await a.locator('#aiFlagMsg').textContent() === 'Choose what’s wrong.', 'needs a reason');
+await a.locator('.ai-flag[aria-label="Report this answer"]').click(); await a.locator('#aiFlagForm [type=submit]').click(); ok(await a.locator('#aiFlagMsg').textContent() === 'Choose what’s wrong.', 'needs a reason');
 await a.check('#aiFlagForm input[value="harmful"]'); await a.screenshot({ path: path.join(shots, 'phone-android-ai-flag.png') }); await a.locator('#aiFlagForm [type=submit]').click(); ok(await toast(a, 'Report sent') && db.ai_reports[0].p_question === 'my question' && db.ai_reports[0].p_answer === 'Something bad', 'sent with the question');
 fake.notify = true; db.admins.add([...db.users.values()].find(u => u.username === 'akash').id); await a.reload(); await a.evaluate(() => window.Hustl.ready); await a.click('.radio-key[data-screen="settings"]');
 ok(await until(a, () => document.querySelector('#reportsList').textContent.includes('Hustl AI answer: harmful')) && await a.locator('#reportsCount').textContent() === '(1)', 'an admin sees it'); await a.locator('#reportsList button', { hasText: 'Dealt with' }).click(); ok(await until(a, () => document.querySelector('#reportsNone') && !document.querySelector('#reportsNone').hidden), 'and marks it done');

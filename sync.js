@@ -27,7 +27,7 @@
   let debounce = null;
   // Set when the database doesn't have the Daily Track additions yet (supabase-update.sql not run):
   // priorities and notes then stay on this device, and everything else keeps syncing.
-  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false, noPlans = false;
+  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false, noPlans = false, noDecks = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
   const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag'];
   const missingCols = new Set();
@@ -288,6 +288,12 @@
         else await pushChanged('day_plans', H.state.plans, p => ({ user_id: uid, day: p.day, blocks: p.blocks, updated_at: p.updated_at }), H.savePlans, 'user_id,day');
       }
 
+      // 10) Study sets.
+      if (!noDecks) {
+        if (!(await pullChanged('study_decks', 'id,title,cards,deleted,updated_at', uid, H.mergeDecks))) noDecks = true;
+        else await pushChanged('study_decks', H.state.decks, d => ({ id: d.id, user_id: uid, title: d.title, cards: d.cards, deleted: !!d.deleted, updated_at: d.updated_at }), H.saveDecks);
+      }
+
       if (cursor) await H.store.set(cursorKey, cursor);
       lastSync = new Date().toISOString();
       await H.store.set('lastSync', lastSync);
@@ -376,11 +382,12 @@
     const onGoal = ({ new: r }) => { const g = r && H.state.goals.find(x => x.id === r.id); if (!g || iso(r.updated_at) !== g.updated_at) schedule(150); };
     const onMove = ({ new: r }) => { const m = r && H.state.goalMoves.find(x => x.id === r.id); if (!m || iso(r.updated_at) !== m.updated_at) schedule(150); };
     const onPlan = ({ new: r }) => { const p = r && H.state.plans.find(x => x.day === r.day); if (!p || iso(r.updated_at) !== p.updated_at) schedule(150); };
+    const onDeck = ({ new: r }) => { const d = r && H.state.decks.find(x => x.id === r.id); if (!d || iso(r.updated_at) !== d.updated_at) schedule(150); };
     const onBudget = ({ new: r }) => { if (!r || iso(r.updated_at) !== H.state.budget.updated_at) schedule(150); };
     // One channel per table: if a table isn't set up for live updates yet, Supabase refuses that channel
     // only, and the others keep working (the 60-second refresh covers the rest).
     const caughtUp = status => { if (status === 'SUBSCRIBED' && (!lastSync || Date.now() - Date.parse(lastSync) > 5000)) schedule(150); };
-    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget], ['incomes', onIncome], ['money_repeats', onRepeat], ['money_goals', onGoal], ['money_goal_moves', onMove], ['day_plans', onPlan]].map(([table, fn]) =>
+    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget], ['incomes', onIncome], ['money_repeats', onRepeat], ['money_goals', onGoal], ['money_goal_moves', onMove], ['day_plans', onPlan], ['study_decks', onDeck]].map(([table, fn]) =>
       sb.channel(`hustl-${table}-${session.user.id}`)
         .on('postgres_changes', { event: '*', schema: 'public', table, filter }, fn)
         .subscribe(caughtUp));
@@ -485,7 +492,7 @@
     // Queue every local change.
     H.on((type, detail) => {
       if (type === 'tasks') { detail.forEach(t => outbox.add(t.id)); saveOutbox(); updateAir(); schedule(); }
-      else if (type === 'log' || type === 'notes' || type === 'alarms' || type === 'expenses' || type === 'budget' || type === 'plans') schedule();
+      else if (type === 'log' || type === 'notes' || type === 'alarms' || type === 'expenses' || type === 'budget' || type === 'plans' || type === 'decks') schedule();
     });
 
     if (cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase) {

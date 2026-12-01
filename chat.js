@@ -14,7 +14,8 @@
   const AVATAR_COLORS = ['#c8642b', '#b8921c', '#4f7c79', '#6b7a3a', '#8a4a2c', '#7a5c8a'];
   const KEEP = 500;            // messages kept on the device (newest first)
   const MAX_LEN = 4000;        // matches the check in supabase.sql
-  const MSG_COLS = 'id,sender_id,recipient_id,body,media_path,media_type,created_at,read_at';
+  const BASE_COLS = 'id,sender_id,recipient_id,body,media_path,media_type,created_at,read_at';
+  let noTalk = false, noPics = false;   // a database from before replies and reactions, or profile pictures
   const TTL_MS = 7 * 24 * 60 * 60 * 1000; // notes disappear after 7 days (matches supabase.sql)
 
   let H = null, sb = null, session = null;
@@ -101,7 +102,8 @@
       }
       const ids = [...map.keys()];
       if (ids.length) {
-        const { data: profs, error } = await sb.from('profiles').select('id,handle,display_name').in('id', ids);
+        let { data: profs, error } = await sb.from('profiles').select(noPics ? 'id,handle,display_name' : 'id,handle,display_name,avatar_at').in('id', ids);
+        if (error && !noPics && /avatar_at/.test(error.message || '')) { noPics = true; ({ data: profs, error } = await sb.from('profiles').select('id,handle,display_name').in('id', ids)); }
         if (error) throw error;
         profs.forEach(p => Object.assign(map.get(p.id), p));
       }
@@ -113,14 +115,16 @@
 
       // Recent messages. The server only returns conversations that are still mutual.
       const since = new Date(Date.now() - TTL_MS).toISOString();
-      const { data: recent, error: me2 } = await sb.from('messages').select(MSG_COLS).gt('created_at', since)
-        .order('created_at', { ascending: false }).limit(KEEP);
+      const page = cols => sb.from('messages').select(cols).gt('created_at', since).order('created_at', { ascending: false }).limit(KEEP);
+      let { data: recent, error: me2 } = await page(noTalk ? BASE_COLS : BASE_COLS + ',reply_to,reactions,deleted');
+      if (me2 && !noTalk && /reply_to|reactions|deleted/.test(me2.message || '')) { noTalk = true; ({ data: recent, error: me2 } = await page(BASE_COLS)); }
       if (me2) throw me2;
       const unsent = msgs.filter(m => m.status === 'pending' || m.status === 'failed');
       const fromServer = new Set(recent.map(m => m.id));
       msgs = [...recent.map(clean), ...unsent.filter(m => !fromServer.has(m.id))].sort(byTime);
       prune();
       await saveCache();
+      if (!noPics && window.HustlPics) window.HustlPics.want([me, ...people].map(p => ({ id: p.id, at: p.avatar_at ? iso(p.avatar_at) : null })));
       if (!purged) { purged = true; sb.rpc('purge_expired_messages').then(() => {}, () => {}); removeExpiredPhotos(); } // backstops for the server's own clean-up
       goLive();
       flushOutbox();
@@ -138,6 +142,7 @@
     id: m.id, sender_id: m.sender_id, recipient_id: m.recipient_id, body: m.body == null ? null : String(m.body),
     media_path: m.media_path || null, media_type: m.media_type || null,
     created_at: iso(m.created_at), read_at: iso(m.read_at),
+    reply_to: m.reply_to || null, reactions: window.HustlTalk ? window.HustlTalk.cleanReactions(m.reactions) : {}, deleted: !!m.deleted,
   });
 
   // A message from the server (Realtime or a refresh): add it, or update the copy we have.
@@ -155,7 +160,7 @@
     const onRow = ({ new: row }) => {
       if (!row || !row.id) return;
       const isNew = upsertMsg(row);
-      if (isNew && row.sender_id !== me.id) {
+      if (isNew && row.sender_id !== me.id && !row.deleted) {
         const p = personById(row.sender_id);
         if (openId !== row.sender_id || document.hidden) H.toast(`✉️ ${p ? p.display_name : 'New note'}: ${preview(row)}`);
       }
@@ -164,7 +169,8 @@
     live = sb.channel('hustl-chat-' + me.id)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: 'recipient_id=eq.' + me.id }, onRow)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: 'sender_id=eq.' + me.id }, onRow)   // my other devices
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: 'sender_id=eq.' + me.id }, onRow)   // read receipts
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: 'sender_id=eq.' + me.id }, onRow)   // read receipts, reactions
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: 'recipient_id=eq.' + me.id }, onRow)   // reactions, deleted
       .subscribe();
   }
   function stopLive() { if (live) { sb.removeChannel(live); live = null; } }
@@ -176,8 +182,9 @@
     const body = els.text.value.replace(/\s+$/, '').replace(/^\s*\n/, '');
     if (!body.trim() || !me || !isMutual(p)) return;
     if (body.length > MAX_LEN) return H.toast(`Notes can be up to ${MAX_LEN} characters.`);
-    msgs.push({ id: H.uuid(), sender_id: me.id, recipient_id: p.id, body, media_path: null, media_type: null,
+    msgs.push({ id: H.uuid(), sender_id: me.id, recipient_id: p.id, body, media_path: null, media_type: null, reply_to: reply && reply.id || null,
       created_at: new Date().toISOString(), read_at: null, status: 'pending' });
+    if (reply) reply.clear();
     els.text.value = ''; growText();
     render({ scroll: true });   // show it at once; saving to the device happens just after
     await saveCache();
@@ -198,7 +205,8 @@
           m.uploaded = true;
         }
         const { error } = await sb.from('messages').insert({ id: m.id, sender_id: m.sender_id, recipient_id: m.recipient_id, body: m.body,
-          media_path: m.media_path || null, media_type: m.media_type || null });
+          media_path: m.media_path || null, media_type: m.media_type || null, ...(m.reply_to && !noTalk ? { reply_to: m.reply_to } : {}) });
+        if (error && m.reply_to && /reply_to/.test(error.message || '')) { noTalk = true; m.reply_to = null; break; }   // an older database: without the link
         if (!error || error.code === '23505') { if (!error) sentAny = true; m.status = undefined; if (m.media_path) forgetBlob(m.id); continue; } // 23505: it already arrived
         if (error.code === '42501' || error.code === '23514') { m.status = 'failed'; continue; }   // no longer following each other (or not accepted)
         console.warn('Hustl send paused:', error.message || error);
@@ -441,7 +449,7 @@
   /* ---------------- Formatting ---------------- */
   const initials = name => (name || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
   const colorFor = id => AVATAR_COLORS[[...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % AVATAR_COLORS.length];
-  const preview = m => (m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.media_type === 'video' ? '🎬 Video' : m.media_type === 'audio' ? '🎤 Voice note' : '📷 Photo');
+  const preview = m => (m.deleted ? '🗑 Message deleted' : m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.media_type === 'video' ? '🎬 Video' : m.media_type === 'audio' ? '🎤 Voice note' : '📷 Photo');
   const fmtTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
   const fmtDay = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   const fmtShort = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
@@ -461,7 +469,9 @@
     const a = document.createElement('span');
     a.className = 'avatar';
     a.style.setProperty('--av', colorFor(p.id));
-    a.textContent = initials(p.display_name);
+    const pic = window.HustlPics && window.HustlPics.get(p.id);
+    if (pic) { const img = document.createElement('img'); img.src = pic; img.alt = ''; a.classList.add('pic'); a.appendChild(img); }
+    else a.textContent = initials(p.display_name);
     a.setAttribute('aria-hidden', 'true');
     return a;
   }
@@ -610,7 +620,7 @@
     if (!p) return;
     const wasOpen = !!openId;
     if (!rulesOk()) return;   // agreed to first, on this screen
-    if (id !== openId) { if (openId && window.HustlVnote) window.HustlVnote.stop(); els.text.value = ''; growText(); }
+    if (id !== openId) { if (openId && window.HustlVnote) window.HustlVnote.stop(); els.text.value = ''; growText(); if (reply) reply.clear(); }
     openId = id;
     els.convo.hidden = false;
     els.placeholder.hidden = true;
@@ -642,7 +652,8 @@
     const body = document.createElement('p');
     body.className = 'note-body';
     body.textContent = m.body || preview(m);
-    if (m.media_type === 'audio') { li.appendChild(window.HustlVnote.player(m.id, window.HustlVnote.secsOf(m.media_path), () => photoUrl(m))); if (!m.body) body.hidden = true; }
+    if (m.deleted) { body.hidden = false; body.textContent = '🗑 Message deleted'; }
+    else if (m.media_type === 'audio') { li.appendChild(window.HustlVnote.player(m.id, window.HustlVnote.secsOf(m.media_path), () => photoUrl(m))); if (!m.body) body.hidden = true; }
     else if (m.media_path) { li.classList.add('photo'); li.appendChild(polaroidEl(m, mine)); if (!m.body) body.hidden = true; }
     if (mine && m.media_path && m.status === 'pending' && navigator.onLine) {
       const bar = document.createElement('div'); bar.className = 'upload-bar'; bar.setAttribute('aria-label', m.media_type === 'audio' ? 'Sending voice note' : 'Uploading photo'); li.appendChild(bar);
@@ -660,8 +671,17 @@
       meta.appendChild(s);
     }
     li.append(body, meta);
+    if (window.HustlTalk) window.HustlTalk.decorate(li, m, talk);
     return li;
   }
+  // Replies, reactions, deleting (talk.js)
+  let reply = null;
+  const talk = {
+    get uid() { return me && me.id; }, name: id => (me && id === me.id ? 'You' : (personById(id) || {}).display_name || 'Someone'), find: id => msgs.find(m => m.id === id), preview,
+    can: m => !noTalk && isMutual(personById(otherOf(m))), reply: m => reply.set(m, talk.name(m.sender_id), preview(m)),
+    async react(m, e) { const x = talk.find(m.id), was = x && x.reactions; if (!x) return; x.reactions = { ...was }; if (e) x.reactions[me.id] = e; else delete x.reactions[me.id]; render(); if (!(await window.HustlTalk.react(sb, m, e))) { x.reactions = was; render(); } saveCache(); },
+    async remove(m) { if (!(await window.HustlTalk.remove(sb, m))) return; const x = talk.find(m.id); if (x) Object.assign(x, { deleted: true, body: null, media_path: null, media_type: null, reply_to: null, reactions: {} }); await saveCache(); render(); H.toast('Message deleted'); },
+  };
 
   function renderConvo(opts = {}) {
     const p = personById(openId);
@@ -901,6 +921,8 @@
     els.photoView.addEventListener('click', e => { if (e.target === els.photoView) els.photoView.close(); });
     els.text.addEventListener('input', growText);
     if (window.HustlVnote) drawVn = window.HustlVnote.attach(els.composer, els.text, els.vn, () => isMutual(personById(openId)), (blob, secs, ext) => sendPhoto(blob, { type: 'audio', ext, secs }));
+    if (window.HustlTalk) reply = window.HustlTalk.replyBar(els.composer, els.text);
+    addEventListener('hustl:pics', () => render());
     els.rulesYes.addEventListener('click', () => { try { localStorage.setItem('hustl:rules', '1'); } catch {} render(); openWanted(); });
     addEventListener('hustl:groups', renderNavBadge);
     els.text.addEventListener('keydown', e => {

@@ -74,6 +74,14 @@ export const TOOLS = [
       required: ['text', 'due_at'] } },
   { name: 'delete_reminder', description: 'Remove a reminder. Only when the person clearly asks.',
     parametersJsonSchema: { type: 'object', properties: { reminder_id: { type: 'string' } }, required: ['reminder_id'] } },
+  { name: 'make_flashcards', description: 'Make a study set of flashcards (also used for quizzes) from their notes, a photo of notes, or a topic they name. Use it when they ask for flashcards, a quiz, a test or a study set.',
+    parametersJsonSchema: { type: 'object', properties: {
+      title: { type: 'string', description: 'A short title, e.g. "Photosynthesis".' },
+      cards: { type: 'array', description: '5 to 20 cards.', items: { type: 'object', properties: {
+        front: { type: 'string', description: 'A question or term, one fact each (max 200 characters).' },
+        back: { type: 'string', description: 'The answer, short (max 150 characters).' },
+        wrong: { type: 'array', items: { type: 'string' }, description: 'Three believable wrong answers of the same kind and length.' } }, required: ['front', 'back', 'wrong'] } } },
+      required: ['title', 'cards'] } },
   { name: 'plan_day', description: 'Make a timed schedule for a day (today or a later day): replaces that day’s plan. Use it when they ask for a timed plan or schedule, or agree to one. It adds no tasks: blocks are tasks from the list (by task_id) or other things such as lunch (by text).',
     parametersJsonSchema: { type: 'object', properties: {
       day: { type: 'string', description: 'YYYY-MM-DD, today or later.' },
@@ -140,6 +148,7 @@ export function systemPrompt(context = {}) {
     'never say you did something unless you called the tool for it. To act on an existing task or reminder, use its id from the lists below.',
     'For a reminder you need a date and time: if they did not give one, ask. Interpret times in their time zone and give due_at with their UTC offset.',
     'A "daily" task comes back every day, or only on chosen weekdays; any other task belongs to one day ("when" in the list says which). If unclear, assume just today.',
+    'For flashcards or a quiz call make_flashcards: keep to what is in their notes or photo (say so if it can’t be read), be accurate, use the language of the notes, and reply in one line.',
     'For a timed plan: start no earlier than now (for today), keep clear of their reminders and meals, put top priorities first, leave short breaks,',
     'and do not squeeze in more than fits; say what you left out. "Plan my day" without times: call plan_day with a sensible schedule and say it can be changed.',
     'Work out dates such as "tomorrow" or "next Friday" from the time below. "Unfinished" tasks are left over from an earlier day.',
@@ -216,6 +225,7 @@ export async function handle(req, ctx) {
   try { req_ = buildRequest(body.messages, body.context || {}, body.image); }
   catch { return json({ error: 'bad_image', message: 'That photo couldn’t be read. Try another one (JPEG or PNG).' }, 400); }
   const hasPhoto = !!body.image;
+  const long = /flash ?cards?|quiz|study set/i.test(String((body.messages || []).at(-1)?.text || ''));   // a longer answer needs longer
   if (!req_.contents.length) return json({ error: 'bad_request', message: 'Say something first.' }, 400);
 
   // Google's terms: adults only. The app asks once; without a yes nothing is sent on.
@@ -249,7 +259,7 @@ export async function handle(req, ctx) {
       if (left < 4000) break;
       used = model;
       try {
-        res = await ask(model, Math.min((i === 0 ? 10000 : 14000) + (hasPhoto ? 8000 : 0), left), payload);
+        res = await ask(model, Math.min((i === 0 ? 10000 : 14000) + (hasPhoto ? 8000 : 0) + (long ? 10000 : 0), left), payload);
       } catch (e) {
         res = null; allQuota = false; detail = String(e && e.message || e);
         resting.set(model, clock() + 60 * 1000);            // no answer in time: give it a minute

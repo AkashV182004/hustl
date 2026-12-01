@@ -59,12 +59,13 @@ MONEY
 
 FRIENDS
 • Chat, group chats, photos and voice notes that disappear after 7 days
-• Shared lists for shopping or study
+• Shared lists, tasks for friends, polls and challenges
 • A streak board, if you choose to share yours
 • Block and report
 
 HUSTL AI (18+)
 • Ask it to plan your day, add tasks or read a bill from a photo
+• Flashcards and quizzes from a photo of your notes
 • Uses Google Gemini; it can make mistakes, so check what it changes
 
 YOURS
@@ -93,7 +94,7 @@ YOURS
 | Data | Collected | Shared | Optional | Why |
 |---|---|---|---|---|
 | Name (display name), user IDs | yes | no | yes (only with an account) | account, app functionality |
-| Other in-app messages, photos, voice recordings (voice notes) | yes | no | yes | app functionality |
+| Other in-app messages, photos (also a profile picture), voice recordings (voice notes) | yes | no | yes | app functionality |
 | Financial info: other (spending notes, budgets) | yes | no¹ | yes | app functionality |
 | App activity: other user-generated content (tasks, notes, reminders, lists) | yes | yes¹ | yes | app functionality |
 | Device or other IDs (push address) | yes | no | yes | notifications |

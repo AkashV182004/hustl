@@ -100,7 +100,7 @@ await go(m, 'streaks'); await m.locator('label', { hasText: 'Share my streak' })
 await a.evaluate(() => window.HustlStreaks.load()); ok((await a.locator('#streakIntro').textContent()).includes('1 of your friends shares a streak'), 'says a friend shares, without showing it');
 await a.locator('label', { hasText: 'Share my streak' }).click(); ok(await until(a, () => document.querySelectorAll('.streak-row').length === 2), 'sharing shows the board');
 let rows = await a.locator('.streak-row').allTextContents();
-ok(/^🥇maya.*best 12 · 5 of the last 7 days · not yet today🔥 5 days$/.test(rows[0]) && /^🥈You.*🔥 2 days$/.test(rows[1]), 'longest first');
+ok(/^🥇Mmaya.*best 12 · 5 of the last 7 days · not yet today🔥 5 days$/.test(rows[0]) && /^🥈AYou.*🔥 2 days$/.test(rows[1]), 'longest first');
 await a.evaluate(async () => { const t = await window.Hustl.addTask('x'); await window.Hustl.toggleTask(t.id); });
 ok(await until(a, () => /You.*done today ✓.*3 days/.test(document.querySelector('.streak-row.mine').textContent)), 'your own updates as you tick, even before syncing');
 await a.screenshot({ path: path.join(shots, 'phone-android-streaks.png') }); ok(await wide(a), 'it fits');

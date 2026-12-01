@@ -129,7 +129,7 @@
     if (on) els.chats.scrollLeft = Math.max(0, on.offsetLeft - els.chats.offsetLeft - 60);
   }
   const SAY = {
-    study: [['💡 Explain something simply', 'Explain this simply: '], ['❓ Quiz me', 'Quiz me on '], ['📅 Make a study plan', 'Make me a study plan for '], ['✍️ Break a topic into steps', 'Break this into small study steps: ']],
+    study: [['🃏 Make flashcards', 'Make flashcards about '], ['💡 Explain something simply', 'Explain this simply: '], ['❓ Quiz me', 'Quiz me on '], ['📅 Make a study plan', 'Make me a study plan for '], ['✍️ Break a topic into steps', 'Break this into small study steps: ']],
     work: [['✉️ Write a short email', 'Write a short, polite email: '], ['📋 Plan my work day', 'Plan my work tasks for today.'], ['🧩 Break a job into steps', 'Break this job into steps: '], ['🎯 What should I do first?', 'Looking at my list, what should I do first and why?']],
     personal: [['🍳 What can I cook?', 'What can I cook with '], ['🌙 Plan a calm evening', 'Help me plan a calm evening.'], ['🎁 Gift ideas', 'Give me gift ideas for '], ['💪 A small habit', 'Suggest one small daily habit for me.']],
   };
@@ -255,6 +255,7 @@
       await H.changeMoney('expense', e.id, { deleted: true });
       return { ok: true, label: `🗑 Removed: ${window.HustlMoney.rupees(e.amount)} · ${e.note || window.HustlMoney.label(e.category)[1]}` };
     }
+    if (name === 'make_flashcards') return window.HustlStudy ? window.HustlStudy.fromAi(args) : { ok: false, label: 'Couldn’t make a study set' };
     if (name === 'plan_day') return window.HustlPlanner ? window.HustlPlanner.fromAi(args) : { ok: false, label: 'Couldn’t make that plan' };
     if (name === 'search_web') {
       const q = String(args.query || '').trim().replace(/\s+/g, ' ').slice(0, 120);
@@ -388,6 +389,17 @@
     send();
     els.text.value = draft; grow();
   }
+  // From the study sets: photograph notes (or pick a photo), and Hustl AI makes flashcards.
+  const STUDY_TEXT = 'Make flashcards from these notes.';
+  async function studyPhoto() {
+    if (!session) { H.toast('Sign in to make flashcards with Hustl AI.', { actionLabel: 'Sign in', action: () => H.showScreen('settings', { nav: true }) }); return; }
+    if (!navigator.onLine) return H.toast('Hustl AI needs an internet connection.');
+    if (age === 'ask' || age === 'minor') return;   // the AI tab asks first
+    els.text.value = STUDY_TEXT; grow();
+    menu(false); billMode = billPick = false;
+    if (canLive()) menu(true); else { els.photoInput.value = ''; els.photoInput.click(); }
+    H.toast('Take or choose a photo of your notes, then send.');
+  }
   // From the Money tab: photograph a bill (or pick one), and Hustl AI records it.
   async function scanBill() {
     if (!session) { H.toast('Sign in to scan bills with Hustl AI.', { actionLabel: 'Sign in', action: () => H.showScreen('settings', { nav: true }) }); return; }
@@ -436,6 +448,7 @@
     if (chats.some(c => c.id === mine)) { if (!logs.has(mine)) logs.set(mine, []); logs.get(mine).push(reply); await save(mine); }
     waiting = null;
     render({ scroll: mine === current });
+    if (!reply.error && mine === current && window.HustlSpeak && window.HustlSpeak.auto && !$('#screen-ai').hidden && !document.hidden) window.HustlSpeak.say(reply.text, reply.at);
   }
 
   /* ---------------- Drawing ---------------- */
@@ -469,7 +482,16 @@
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'ai-flag'; b.textContent = '⚑'; b.title = 'Report this answer'; b.setAttribute('aria-label', 'Report this answer');
       b.addEventListener('click', () => openFlag(m));
-      li.appendChild(b);
+      const tools = document.createElement('div');
+      tools.className = 'ai-tools';
+      if (window.HustlSpeak && window.HustlSpeak.supported) {
+        const s = document.createElement('button'), key = m.at || m.text, on = window.HustlSpeak.key === key;
+        s.type = 'button'; s.className = 'ai-flag ai-say'; s.textContent = on ? '⏹' : '🔊'; s.title = on ? 'Stop reading' : 'Read aloud'; s.setAttribute('aria-label', s.title);
+        s.addEventListener('click', () => window.HustlSpeak.say(m.text, key));
+        tools.appendChild(s);
+      }
+      tools.appendChild(b);
+      li.appendChild(tools);
     }
     for (const c of m.cards || []) {
       const card = document.createElement('div');
@@ -487,6 +509,12 @@
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'ai-undo'; b.textContent = gone ? 'Removed' : 'Undo'; b.disabled = gone;
         b.addEventListener('click', async () => { await H.changeMoney(c.undo.kind, c.undo.id, { deleted: true }); render(); H.toast('Removed from Money'); });
+        card.appendChild(b);
+      }
+      if (c.ok && c.deck) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'ai-undo'; b.textContent = 'Study it';
+        b.addEventListener('click', () => window.HustlStudy && window.HustlStudy.open(c.deck));
         card.appendChild(b);
       }
       if (c.ok && c.plan) {
@@ -666,6 +694,7 @@
     await onAuth(window.HustlSync && window.HustlSync.session);
   }
 
-  window.HustlAI = { send, usePhoto, openLens, scanBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
+  addEventListener('hustl:speak', () => { if (H && !$('#screen-ai').hidden) render(); });
+  window.HustlAI = { studyPhoto, send, usePhoto, openLens, scanBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
   init();
 })();

@@ -813,8 +813,85 @@ let rl; for (let i = 0; i < 20; i++) rl = await fn(GA, `ai_report('q', 'a', 'oth
 await db.exec(`delete from auth.users where id in ('${GA}', '${GB}', '${GC}', '${GD}')`);
 ok((await db.query('select (select count(*) from public.group_chats) + (select count(*) from public.group_members) + (select count(*) from public.group_messages) + (select count(*) from public.group_message_pushes) + (select count(*) from public.ai_reports) as n')).rows.every(x => Number(x.n) === 0), 'deleting an account takes its groups, messages and reports with it');
 }
+{
+console.log('\n▶ replies, reactions, deleting, polls');
+const HA = '91111111-1111-4111-8111-111111111111', HB = '92222222-2222-4222-8222-222222222222', HC = '93333333-3333-4333-8333-333333333333', HD = '94444444-4444-4444-8444-444444444444', id = n => `9${n}aaaaaa-1111-4111-8111-111111111111`;
+await db.exec([['ha', HA], ['hb', HB], ['hc', HC], ['hd', HD]].map(([n, u]) => `insert into auth.users (id, email, raw_user_meta_data) values ('${u}', '${n}@x.test', '{"username":"${n}"}');`).join(''));
+for (const [n, u] of [['ha', HA], ['hb', HB], ['hc', HC], ['hd', HD]]) { await as(u, 'select public.ensure_profile()'); await db.exec(`update public.profiles set display_name = '${n}' where id = '${u}'`); }
+await db.exec(`insert into public.follows (follower_id, followee_id) values ('${HA}','${HB}'),('${HB}','${HA}'),('${HA}','${HC}'),('${HC}','${HA}'),('${HA}','${HD}')`);
+const fn = (who, call) => as(who, `select public.${call} as r`);
+const msg = (who, to, n, body, more = '') => as(who, `insert into public.messages (id, sender_id, recipient_id, body${more ? ', ' + more.split('=')[0] : ''}) values ('${id(n)}', '${who}', '${to}', '${body}'${more ? ', ' + more.split('=')[1] : ''})`);
+const one = async n => (await db.query(`select * from public.messages where id = '${id(n)}'`)).rows[0];
+await msg(HA, HB, 1, 'Hello'); await msg(HB, HA, 2, 'Hi', `reply_to='${id(1)}'`);
+ok((await one(2)).reply_to === id(1), 'a message can answer another');
+await msg(HA, HB, 3, 'Trick', `reactions='{"${HB}":"👍"}'`); await msg(HA, HB, 4, 'Trick', 'deleted=true');
+ok(JSON.stringify((await one(3)).reactions) === '{}' && (await one(4)).deleted === false, 'nobody can write reactions (or a deleted mark) into a new message');
+ok(!!(await as(HA, `update public.messages set reactions = '{}' where id = '${id(1)}'`)).error && !!(await as(HA, `update public.messages set body = 'x' where id = '${id(1)}'`)).error, 'or change one afterwards');
+await fn(HB, `message_react('${id(1)}', '❤️')`); ok((await one(1)).reactions[HB] === '❤️', 'a reaction'); await fn(HB, `message_react('${id(1)}', '👍')`); await fn(HA, `message_react('${id(1)}', '👍')`);
+ok((await one(1)).reactions[HB] === '👍' && Object.keys((await one(1)).reactions).length === 2, 'one each, changed by a new one'); await fn(HB, `message_react('${id(1)}', null)`); ok(!((await one(1)).reactions[HB]), 'and taken back');
+ok(!!(await fn(HB, `message_react('${id(1)}', '<b>')`)).error && !!(await fn(HC, `message_react('${id(1)}', '👍')`)).error && !!(await fn(null, `message_react('${id(1)}', '👍')`)).error, 'only known ones, only by the two');
+await as(HA, `insert into public.messages (id, sender_id, recipient_id, media_path, media_type) values ('${id(5)}', '${HA}', '${HB}', '${HA}/${HB}/p.jpg', 'image')`);
+ok(!!(await fn(HB, `message_delete('${id(1)}')`)).error && !!(await fn(HC, `message_delete('${id(1)}')`)).error, 'only the sender deletes');
+ok((await fn(HA, `message_delete('${id(5)}')`)).rows[0].r === `${HA}/${HB}/p.jpg` && (await one(5)).deleted === true && (await one(5)).media_path === null, 'its file is handed back to be removed'); await fn(HA, `message_delete('${id(1)}')`);
+ok((await one(1)).body === null && JSON.stringify((await one(1)).reactions) === '{}' && (await as(HB, `select deleted from public.messages where id = '${id(1)}'`)).rows[0].deleted === true && !!(await fn(HB, `message_react('${id(1)}', '👍')`)).error, 'words and reactions are gone; its place stays');
+ok(!!(await as(HA, `insert into public.messages (sender_id, recipient_id) values ('${HA}', '${HB}')`)).error, 'an empty message is still refused');
+await msg(HA, HB, 6, 'Secret'); await fn(HA, `message_delete('${id(6)}')`); ok(!(await db.query('select * from public.claim_message_pushes(null)')).rows.some(r => r.body === null || r.body === 'Secret'), 'a deleted message isn’t announced');
+const GG = '9eaaaaaa-1111-4111-8111-111111111111';
+await fn(HA, `group_create('${GG}', 'G', '💬')`); await fn(HA, `group_invite('${GG}', '${HB}')`); await fn(HB, `group_answer('${GG}', true)`);
+const gm = (who, n, body, poll = null, extra = '') => as(who, `insert into public.group_messages (id, group_id, sender_id, body, poll${extra ? ', ' + extra.split('=')[0] : ''}) values ('${id(n)}', '${GG}', '${who}', ${body === null ? 'null' : `'${body}'`}, ${poll ? `'${JSON.stringify(poll)}'::jsonb` : 'null'}${extra ? ', ' + extra.split('=')[1] : ''})`);
+const g1 = async n => (await db.query(`select * from public.group_messages where id = '${id(n)}'`)).rows[0];
+ok(!(await gm(HA, 7, 'Train or bus?', { options: ['Train', 'Bus'], multi: false, closed: true, evil: 1 }, `votes='{"${HB}":[0]}'`)).error && JSON.stringify((await g1(7)).votes) === '{}' && (await g1(7)).poll.closed === false && !('evil' in (await g1(7)).poll), 'a poll starts open, without votes');
+ok(!!(await gm(HA, 8, 'x', { options: ['One'] })).error && !!(await gm(HA, 8, 'x', { options: Array(11).fill('a') })).error && !!(await gm(HA, 8, 'x', { options: ['a', ' '] })).error && !!(await gm(HA, 8, 'x', { options: ['a', { b: 1 }] })).error && !!(await gm(HA, 8, null, { options: ['a', 'b'] })).error, 'only a sensible poll');
+const vote = (who, n, c) => fn(who, `group_vote('${id(n)}', array[${c}]::integer[])`);
+await vote(HB, 7, '1'); await vote(HA, 7, '0'); ok(JSON.stringify((await g1(7)).votes[HB]) === '[1]', 'votes'); await vote(HB, 7, '0'); ok(JSON.stringify((await g1(7)).votes[HB]) === '[0]', 'changed'); await vote(HB, 7, ''); ok(!((await g1(7)).votes[HB]), 'taken back');
+ok(!!(await vote(HB, 7, '0,1')).error && !!(await vote(HB, 7, '5')).error && !!(await vote(HC, 7, '0')).error && !!(await as(HB, `update public.group_messages set votes = '{}'`)).error, 'one answer, a real one, only people in the group, only this way');
+ok(!!(await fn(HB, `group_poll_close('${id(7)}', true)`)).error, 'only its maker closes it'); await fn(HA, `group_poll_close('${id(7)}', true)`); ok(/closed/.test((await vote(HB, 7, '0')).error || ''), 'then nobody votes');
+await gm(HA, 8, 'Which?', { options: ['a', 'b', 'c'], multi: true }); await vote(HB, 8, '0,2'); ok(JSON.stringify((await g1(8)).votes[HB]) === '[0,2]', 'several answers where allowed');
+ok((await db.query('select * from public.claim_group_pushes(null)')).rows.some(r => r.body === '📊 Which?'), 'a poll’s notification says so');
+await fn(HB, `message_react('${id(8)}', '😂')`); await fn(HA, `message_delete('${id(8)}')`); ok((await g1(8)).deleted && (await g1(8)).poll === null && (await g1(8)).body === null, 'reactions and deleting in groups too');
+
+console.log('\n▶ profile pictures');
+const pic = '/9j/' + 'A'.repeat(200), save = (who, d) => fn(who, `picture_save(${d === null ? 'null' : `'${d}'`})`), seen = async who => (await as(who, 'select user_id from public.profile_pictures')).rows.map(r => r.user_id);
+ok(!(await save(HA, pic)).error && !!(await save(HA, 'data:image/svg+xml,<svg onload=1>')).error && !!(await save(HA, 'iVBORw0KGgo' + 'A'.repeat(200))).error && !!(await save(HA, '/9j/' + 'A'.repeat(41000))).error && !!(await save(null, pic)).error, 'only a small JPEG');
+ok((await seen(HA)).includes(HA) && (await seen(HB)).includes(HA) && (await seen(HD)).includes(HA) && !!(await as(null, 'select * from public.profile_pictures')).error, 'seen by friends and people either of you follows');
+ok(!(await seen(HC)).includes(HB) && !!(await as(HB, `insert into public.profile_pictures values ('${HC}', '${pic}')`)).error && !!(await as(HB, `update public.profile_pictures set data = '${pic}'`)).error && !!(await as(HB, `update public.profiles set avatar_at = now() where id = '${HB}'`)).error, 'and only changed by its owner');
+await save(HB, pic); ok(!(await seen(HC)).includes(HB), 'strangers don’t see it'); await fn(HA, `group_invite('${GG}', '${HC}')`); ok(!(await seen(HC)).includes(HB), 'nor by being invited'); await fn(HC, `group_answer('${GG}', true)`); ok((await seen(HC)).includes(HB), 'people in a group together do');
+await fn(HB, `block_user('${HC}')`); ok(!(await seen(HC)).includes(HB) && !(await seen(HB)).includes(HC), 'never across a block'); await fn(HB, `unblock_user('${HC}')`);
+await save(HA, null); ok((await db.query(`select avatar_at from public.profiles where id = '${HA}'`)).rows[0].avatar_at === null && !(await seen(HB)).includes(HA), 'removed again');
+
+console.log('\n▶ tasks for friends');
+const give = (who, to, n, text = 'Bring cake', day = 'current_date') => fn(who, `task_give('${id(n)}', '${to}', '${text}', ${day})`), ans = (who, n, s) => fn(who, `task_answer('${id(n)}', '${s}')`), offers = async who => (await fn(who, 'my_offers()')).rows[0].r;
+ok(!(await give(HA, HB, 'b')).error && !(await give(HA, HB, 'b', 'again')).error && (await offers(HB))[0].text === 'Bring cake' && (await offers(HB))[0].mine === false, 'given once, however often it is sent');
+ok(!!(await give(HA, HD, 'c')).error && !!(await give(HA, HA, 'c')).error && !!(await give(HA, HB, 'c', '  ')).error && !!(await give(HA, HB, 'c', 'x', `date '2020-01-01'`)).error && !!(await give(HC, HB, 'b')).error, 'only to friends, with words and a day to come; nobody takes over another’s');
+await as(HB, `insert into public.tasks (id, user_id, text, created_at, updated_at) values ('${id('d')}', '${HB}', 'Mine', now(), now())`); ok(!!(await give(HA, HB, 'd')).error, 'not with the id of an existing task');
+ok((await offers(HC)).length === 0 && !!(await as(HB, 'select * from public.task_offers')).error && !!(await ans(HC, 'b', 'accepted')).error && !!(await ans(HA, 'b', 'accepted')).error && !!(await ans(HB, 'b', 'done')).error, 'only the friend answers, in order');
+await ans(HB, 'b', 'accepted'); await ans(HB, 'b', 'done'); await ans(HB, 'b', 'accepted'); await ans(HB, 'b', 'done');
+ok((await offers(HA))[0].status === 'done' && !!(await ans(HB, 'b', 'declined')).error, 'the giver sees it’s done');
+let news = (await db.query('select * from public.claim_friend_events()')).rows; ok(news.map(x => x.kind).join() === 'task,task_accepted,task_done' && news[0].user_id === HB && news[2].user_id === HA && (await db.query('select * from public.claim_friend_events()')).rows.length === 0 && !!(await as(HA, 'select * from public.claim_friend_events()')).error, 'each kind of news once, to the right person');
+await give(HA, HB, 'c', 'Second'); await ans(HB, 'c', 'declined'); ok(!!(await ans(HB, 'c', 'accepted')).error, 'no means no'); await fn(HA, `task_unsend('${id('c')}')`); ok((await offers(HA)).length === 1, 'and can be cleared');
+let gl; for (let i = 0; i < 11; i++) gl = await fn(HA, `task_give('9faaaaaa-1111-4111-8111-1111111111${10 + i}', '${HC}', 'x', current_date)`); ok(/too many/.test(gl.error || ''), 'no flooding a friend');
+
+console.log('\n▶ challenges');
+const CH = '9caaaaaa-1111-4111-8111-111111111111', mk = (who, d = 'current_date', n = 30, i = CH) => fn(who, `challenge_create('${i}', ' Walk  daily ', '🚶', ${d}, ${n})`), tick = (who, d, on = true) => fn(who, `challenge_tick('${CH}', ${d}, ${on})`), chal = async who => (await fn(who, 'my_challenges()')).rows[0].r;
+ok(!(await mk(HA)).error && !(await mk(HA)).error && !!(await mk(HB)).error && !!(await mk(HA, 'current_date', 2, id('e'))).error && !!(await mk(HA, `date '2020-01-01'`, 30, id('e'))).error && (await chal(HA))[0].name === 'Walk daily', 'made once, with a sensible start and length');
+ok(!!(await fn(HA, `challenge_invite('${CH}', '${HD}')`)).error && !!(await fn(HB, `challenge_invite('${CH}', '${HC}')`)).error, 'only the owner invites, only friends'); await fn(HA, `challenge_invite('${CH}', '${HB}')`);
+const ci = (await chal(HB))[0]; ok(ci.status === 'invited' && !('people' in ci) && !!(await tick(HB, 'current_date')).error, 'invited: sees the name, can’t tick'); await fn(HB, `challenge_answer('${CH}', true)`);
+await tick(HB, 'current_date'); await tick(HB, 'current_date'); await tick(HA, 'current_date');
+ok((await chal(HA))[0].people.find(p => p.id === HB).done.length === 1, 'everyone sees who ticked'); await tick(HB, 'current_date', false); ok((await chal(HA))[0].people.find(p => p.id === HB).done.length === 0, 'and unticked');
+ok(!!(await tick(HB, 'current_date + 5')).error && !!(await tick(HB, 'current_date - 1')).error && !!(await tick(HC, 'current_date')).error && !!(await as(HB, 'select * from public.challenge_days')).error, 'only days that have come, only inside it, only your own');
+ok(!!(await fn(HB, `challenge_remove('${CH}', '${HA}')`)).error, 'a member can’t take others out'); await fn(HB, `challenge_delete('${CH}')`); ok((await chal(HA)).length === 1, 'or delete it');
+await fn(HB, `block_user('${HA}')`); ok((await chal(HB)).length === 0 && (await chal(HA))[0].people.length === 1 && (await offers(HB)).length === 0, 'blocking ends it between the two');
+news = (await db.query('select * from public.claim_friend_events()')).rows; ok(!news.some(x => x.user_id === HB && x.kind === 'challenge'), 'and no news crosses a block');
+
+console.log('\n▶ study sets');
+const deck = (who, cards, at = '2026-12-02T05:00:00Z', owner = who) => as(who, `insert into public.study_decks (id, user_id, title, cards, updated_at) values ('${id('f')}', '${owner}', 'Bio', '${JSON.stringify(cards)}', '${at}') on conflict (id) do update set cards = excluded.cards, updated_at = excluded.updated_at`);
+ok(!(await deck(HA, [{ f: 'a', b: 'b' }])).error && (await as(HB, 'select * from public.study_decks')).rows.length === 0 && !!(await deck(HB, [], '2026-12-03T05:00:00Z')).error && !!(await as(null, 'select * from public.study_decks')).error, 'only your own'); await deck(HA, [], '2026-12-01T05:00:00Z');
+ok((await as(HA, 'select cards from public.study_decks')).rows[0].cards.length === 1 && !!(await deck(HA, Array(201).fill({}), '2026-12-04T05:00:00Z')).error, 'newer wins; not too large');
+await db.exec(`delete from auth.users where id in ('${HA}', '${HB}', '${HC}', '${HD}')`);
+ok((await db.query('select (select count(*) from public.study_decks) + (select count(*) from public.profile_pictures) + (select count(*) from public.task_offers) + (select count(*) from public.challenges) + (select count(*) from public.challenge_members) + (select count(*) from public.challenge_days) + (select count(*) from public.friend_events) as n')).rows.every(x => Number(x.n) === 0), 'deleting an account takes all of it along');
+}
 const pub = (await db.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1`)).rows.map(r => r.tablename);
-ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items', 'group_messages'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
+ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items', 'group_messages', 'study_decks'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

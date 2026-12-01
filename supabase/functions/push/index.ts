@@ -20,6 +20,7 @@ const db = {
   async claimSplits() { return must(await sb.rpc('claim_split_events')) ?? []; },
   async claimLists() { return must(await sb.rpc('claim_list_events')) ?? []; },
   async claimGroups(sender: string | null) { return must(await sb.rpc('claim_group_pushes', { p_sender: sender })) ?? []; },
+  async claimFriends() { return must(await sb.rpc('claim_friend_events')) ?? []; },
   async claimEvenings() { return must(await sb.rpc('claim_evening_checkins')) ?? []; },
   // morning summaries whose time has come (marks them as sent)
   async claimSummaries() { return must(await sb.rpc('claim_morning_summaries')) ?? []; },
