@@ -19,6 +19,8 @@ const db = {
   async claimBills() { return must(await sb.rpc('claim_bill_reminders')) ?? []; },
   async claimSplits() { return must(await sb.rpc('claim_split_events')) ?? []; },
   async claimLists() { return must(await sb.rpc('claim_list_events')) ?? []; },
+  async claimGroups(sender: string | null) { return must(await sb.rpc('claim_group_pushes', { p_sender: sender })) ?? []; },
+  async claimEvenings() { return must(await sb.rpc('claim_evening_checkins')) ?? []; },
   // morning summaries whose time has come (marks them as sent)
   async claimSummaries() { return must(await sb.rpc('claim_morning_summaries')) ?? []; },
   // reminders due now (from the last day), not dismissed

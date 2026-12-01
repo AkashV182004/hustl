@@ -1,6 +1,6 @@
 // The "push" server function's logic (supabase/functions/push/core.mjs) with a stand-in database.
 // Run: node tests/pushfn.mjs
-import { handle, whenText, summaryMessage, chatMessages } from '../supabase/functions/push/core.mjs';
+import { handle, whenText, summaryMessage, chatMessages, groupMessages, eveningMessage } from '../supabase/functions/push/core.mjs';
 
 let failures = 0;
 const ok = (c, m) => { console.log(`${c ? '  ✓' : '  ✗'} ${m}`); if (!c) failures++; };
@@ -20,13 +20,15 @@ let subs = [
   { user_id: 'u2', endpoint: 'https://push.example/maya', p256dh: 'k', auth: 'a', tz: 'Europe/London' },
 ];
 let summaries = [];
-let messages = [], reports = [], bills = [], splits = [], lists = [], advanced = 0;
+let messages = [], reports = [], bills = [], splits = [], lists = [], grp = [], eves = [], advanced = 0;
 const db = {
   async advanceAlarms() { advanced++; },
   async claimMessages(sender) { const m = messages.filter(x => !sender || x.sender_id === sender); messages = messages.filter(x => !m.includes(x)); return m; },
   async claimReports() { const r = reports; reports = []; return r; },
   async claimBills() { const b = bills; bills = []; return b; },
   async claimSplits() { const s = splits; splits = []; return s; },
+  async claimGroups() { const s = grp; grp = []; return s; },
+  async claimEvenings() { const s = eves; eves = []; return s; },
   async claimLists() { const s = lists; lists = []; return s; },
   async claimSummaries() { const s = summaries; summaries = []; return s; },
   async dueAlarms(nowISO) { return alarms.filter(a => !a.done_at && !a.deleted && a.due_at <= nowISO).map(a => ({ ...a })); },
@@ -110,8 +112,14 @@ lists = [{ user_id: 'u2', kind: 'invite', from_name: 'Akash', list_id: 'l1', lis
 ok(pushes.length === 3 && pushes[0].title === 'Akash · shared list' && pushes[0].body === 'Invites you to 🛒 Shopping' && pushes[0].kind === 'list', 'an invitation to a shared list');
 ok(pushes[1].title === 'Akash · 🛒 Shopping' && pushes[1].body === `Added Milk, Eggs, ${'x'.repeat(39)}… and 2 more`, 'what was added to one');
 ok(!/Milk|Shopping/.test(pushes[2].title + pushes[2].body), 'without the details for people who hide them');
+grp = [{ group_id: 'g1', group_name: 'Trip', icon: '✈️', recipient_id: 'u2', sender_name: 'Akash', body: 'Hi', kind: 'message', preview: true }, { group_id: 'g1', group_name: 'Trip', icon: '✈️', recipient_id: 'u2', sender_name: 'Sam', body: '🎤 Voice note', kind: 'message', preview: true }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes.length === 1 && pushes[0].title === '✈️ Trip' && pushes[0].body === '2 new messages. Sam: 🎤 Voice note' && pushes[0].kind === 'group' && pushes[0].group === 'g1', 'a group: one notification, the newest message and how many');
+ok(groupMessages([{ group_id: 'g', group_name: 'T', icon: 'x', recipient_id: 'a', sender_name: 'S', body: 'secret', kind: 'message', preview: false }])[0].message.body === 'New message' && groupMessages([{ group_id: 'g', group_name: 'T', icon: 'x', recipient_id: 'a', sender_name: 'S', body: null, kind: 'invite', preview: true }])[0].message.body === 'Invites you to x T', 'hidden if they chose that; invitations too');
+eves = [{ user_id: 'u2', tasks_left: 2, tasks_done: 3, spent: 0, first_items: ['Call', 'Read'] }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes.length === 1 && pushes[0].kind === 'evening' && pushes[0].body === '2 tasks left today, 3 done ✓\n• Call\n• Read\nTap to add today’s spending', 'the evening check-in');
+ok(eveningMessage({ tasks_left: 0, tasks_done: 2, spent: 3 }) === null && eveningMessage({ tasks_left: 0, tasks_done: 0, spent: 0 }) === null && eveningMessage({ tasks_left: 0, tasks_done: 2, spent: 0 }).body.startsWith('All 2 done') && !/spending/.test(eveningMessage({ tasks_left: 1, tasks_done: 0, spent: 1 }).body), 'nothing to say → nothing sent; spending only mentioned if none was added');
 const keep = { ...db };
-for (const k of ['advanceAlarms', 'claimMessages', 'claimReports', 'claimBills', 'claimSplits', 'claimLists']) db[k] = async () => { throw new Error('busy'); };
+for (const k of ['advanceAlarms', 'claimMessages', 'claimReports', 'claimBills', 'claimSplits', 'claimLists', 'claimGroups', 'claimEvenings']) db[k] = async () => { throw new Error('busy'); };
 alarms.push({ id: 'a10', user_id: 'u2', text: 'Rings anyway', due_at: iso(-0.1), pushed_at: null, done_at: null, deleted: false });
 pushes = [];
 ok((await call({ type: 'due' }, { 'x-cron-secret': 's3cret' })).status === 200 && pushes.some(p => p.alarm === 'a10'), 'trouble with any of these never holds up reminders');

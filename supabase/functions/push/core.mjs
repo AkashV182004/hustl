@@ -11,7 +11,7 @@
 //                            (the 30-second run is the backstop).
 //
 // ctx = { db, send(subscription, message), env: { CRON_SECRET }, now() }
-// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimLists(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
+// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimLists(), claimGroups(senderId | null), claimEvenings(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
 //         userFromToken(jwt), alarmFor(id, userId) }
 
 export const CORS = {
@@ -148,6 +148,38 @@ export async function sendLists(ctx) {
   return sent;
 }
 
+// One notification per group, however many messages: the newest, and how many there are. Invitations separately.
+export function groupMessages(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const k = `${r.recipient_id}:${r.group_id}:${r.kind}`;
+    groups.set(k, { ...r, n: (groups.get(k)?.n || 0) + 1 });
+  }
+  return [...groups.values()].map(g => {
+    const base = { kind: 'group', tag: 'group-' + g.group_id, group: g.group_id }, name = `${g.icon} ${g.group_name}`;
+    if (g.kind === 'invite') return { to: g.recipient_id, message: { ...base, title: `${g.sender_name} · group`, body: g.preview ? `Invites you to ${name}` : 'Open Hustl to see it.' } };
+    const said = String(g.body || '').replace(/\s+/g, ' ').trim(), text = said.length > 140 ? said.slice(0, 139) + '…' : said;
+    return { to: g.recipient_id, message: { ...base, title: name, body: !g.preview ? (g.n > 1 ? `${g.n} new messages` : 'New message') : `${g.n > 1 ? `${g.n} new messages. ` : ''}${g.sender_name}: ${text}` } };
+  });
+}
+export async function sendGroups(ctx, sender = null) {
+  let sent = 0;
+  for (const m of groupMessages(await ctx.db.claimGroups(sender))) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(m.to), m.message);
+  return sent;
+}
+// What is left, and a nudge to add the day's spending (never amounts). null = nothing to say.
+export function eveningMessage(e) {
+  if (!e.tasks_left && (e.spent > 0 || !e.tasks_done)) return null;
+  const items = (e.first_items || []).slice(0, 3).map(t => `• ${String(t).length > 60 ? String(t).slice(0, 59) + '…' : t}`);
+  const line = e.tasks_left ? `${e.tasks_left} ${e.tasks_left === 1 ? 'task' : 'tasks'} left today${e.tasks_done ? `, ${e.tasks_done} done ✓` : ''}` : `All ${e.tasks_done} done today 🎉`;
+  return { kind: 'evening', title: '🌙 Evening check-in', body: [line, ...items, ...(e.spent ? [] : ['Tap to add today’s spending'])].join('\n'), tag: 'evening' };
+}
+export async function sendEvenings(ctx) {
+  let sent = 0;
+  for (const e of await ctx.db.claimEvenings()) { const m = eveningMessage(e); if (m) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(e.user_id), m); }
+  return sent;
+}
+
 export async function handle(req, ctx) {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
@@ -165,6 +197,8 @@ export async function handle(req, ctx) {
     out.bills = await extra('bills', () => sendBills(ctx));
     out.splits = await extra('splits', () => sendSplits(ctx));
     out.lists = await extra('lists', () => sendLists(ctx));
+    out.groups = await extra('groups', () => sendGroups(ctx));
+    out.evenings = await extra('evenings', () => sendEvenings(ctx));
     return json(out);
   }
 
@@ -184,7 +218,10 @@ export async function handle(req, ctx) {
     const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
     const user = token ? await ctx.db.userFromToken(token) : null;
     if (!user) return json({ error: 'sign in first' }, 401);
-    return json({ sent: await sendMessages(ctx, user.id) });   // only this person's own messages
+    const direct = await sendMessages(ctx, user.id);   // only this person's own messages
+    let grouped = 0;
+    try { grouped = await sendGroups(ctx, user.id); } catch (e) { console.error('groups', e && (e.message || e)); }
+    return json({ sent: direct + grouped });
   }
 
   return json({ error: 'unknown type' }, 400);

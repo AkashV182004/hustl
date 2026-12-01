@@ -43,11 +43,14 @@
     notes: $('#noteList'), locked: $('#convoLocked'), composer: $('#composer'), text: $('#composerText'), send: $('#composerSend'),
     navKey: $('.radio-key[data-screen="chats"]'), placeholder: $('#convoPlaceholder'), screen: $('#screen-chats'),
     counts: $('#followCounts'),
+    vn: $('#composerVn'), rules: $('#rulesPanel'), rulesYes: $('#rulesYes'),
     camBtn: $('#cameraBtn'), camInput: $('#cameraInput'), pick: $('#photoPick'),
     camDlg: $('#cameraDlg'), camVideo: $('#cameraVideo'), camShot: $('#cameraShot'), camMsg: $('#cameraMsg'),
     camSnap: $('#cameraSnap'), camSend: $('#cameraSend'), camRetake: $('#cameraRetake'), camCancel: $('#cameraCancel'), camPick: $('#cameraPick'),
     photoView: $('#photoView'), photoImg: $('#photoViewImg'), photoClose: $('#photoViewClose'),
   };
+  const rulesOk = () => { try { return localStorage.getItem('hustl:rules') === '1'; } catch { return false; } };   // agreed to the chat rules on this device
+  let drawVn = () => {};
   const wide = () => matchMedia('(min-width: 900px)').matches; // computer: list and chat side by side
 
   const otherOf = m => (m.sender_id === (me && me.id) ? m.recipient_id : m.sender_id);
@@ -197,7 +200,7 @@
         const { error } = await sb.from('messages').insert({ id: m.id, sender_id: m.sender_id, recipient_id: m.recipient_id, body: m.body,
           media_path: m.media_path || null, media_type: m.media_type || null });
         if (!error || error.code === '23505') { if (!error) sentAny = true; m.status = undefined; if (m.media_path) forgetBlob(m.id); continue; } // 23505: it already arrived
-        if (error.code === '42501') { m.status = 'failed'; continue; }                     // no longer following each other
+        if (error.code === '42501' || error.code === '23514') { m.status = 'failed'; continue; }   // no longer following each other (or not accepted)
         console.warn('Hustl send paused:', error.message || error);
         break;                                                                              // network trouble: try again later
       }
@@ -226,7 +229,7 @@
   // A notification was tapped: open that chat, once the list of people has arrived.
   let wanted = null;
   function openWanted() {
-    if (!wanted || !me) return;
+    if (!wanted || !me || !rulesOk()) return;
     const p = personById(wanted);
     if (!p) return;
     const id = wanted; wanted = null;
@@ -287,14 +290,14 @@
     return new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('could not encode'))), 'image/jpeg', QUALITY));
   }
 
-  async function sendPhoto(blob) {
+  async function sendPhoto(blob, { type = 'image', ext = 'jpg', secs = 0 } = {}) {   // …or a voice note
     const p = personById(openId);
     if (!blob || !me || !isMutual(p)) return;
     const id = H.uuid();
     blobs.set(id, blob);
     localUrls.set(id, URL.createObjectURL(blob));
     try { await H.store.set(blobKey(id), blob); } catch { /* kept in memory until sent */ }
-    msgs.push({ id, sender_id: me.id, recipient_id: p.id, body: null, media_path: `${me.id}/${p.id}/${id}.jpg`, media_type: 'image',
+    msgs.push({ id, sender_id: me.id, recipient_id: p.id, body: null, media_path: `${me.id}/${p.id}/${id}${secs ? '_' + secs : ''}.${ext}`, media_type: type,
       created_at: new Date().toISOString(), read_at: null, status: 'pending', uploaded: false });
     render({ scroll: true });
     await saveCache();
@@ -305,11 +308,11 @@
   async function uploadPhoto(m) {
     const blob = await pendingBlob(m.id);
     if (!blob) { m.lost = true; return 'failed'; }
-    const { error } = await sb.storage.from(BUCKET).upload(m.media_path, blob, { contentType: 'image/jpeg', upsert: false });
+    const { error } = await sb.storage.from(BUCKET).upload(m.media_path, blob, { contentType: m.media_type === 'audio' ? blob.type.split(';')[0] : 'image/jpeg', upsert: false });
     if (!error) return 'ok';
     const why = `${error.statusCode || ''} ${error.message || ''}`;
     if (/409|exists|duplicate/i.test(why)) return 'ok';                       // uploaded already (an earlier try got through)
-    if (/403|security|policy|unauthori[sz]ed/i.test(why)) return 'failed';     // no longer following each other
+    if (/403|security|policy|unauthori[sz]ed|415|mime/i.test(why)) return 'failed';     // no longer following each other (or the server doesn't take this kind)
     console.warn('Hustl photo upload paused:', why);
     return 'retry';
   }
@@ -438,7 +441,7 @@
   /* ---------------- Formatting ---------------- */
   const initials = name => (name || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
   const colorFor = id => AVATAR_COLORS[[...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % AVATAR_COLORS.length];
-  const preview = m => (m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.media_type === 'video' ? '🎬 Video' : '📷 Photo');
+  const preview = m => (m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.media_type === 'video' ? '🎬 Video' : m.media_type === 'audio' ? '🎤 Voice note' : '📷 Photo');
   const fmtTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
   const fmtDay = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   const fmtShort = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
@@ -542,7 +545,7 @@
 
   function renderNavBadge() {
     let badge = els.navKey.querySelector('.nav-badge');
-    const total = me ? msgs.filter(m => m.recipient_id === me.id && !m.read_at && isMutual(personById(m.sender_id))).length : 0;
+    const total = (me ? msgs.filter(m => m.recipient_id === me.id && !m.read_at && isMutual(personById(m.sender_id))).length : 0) + ((window.HustlGroups && session && window.HustlGroups.unread) || 0);
     H.setBadge && H.setBadge('chat', total);
     if (!total) { if (badge) badge.remove(); return; }
     if (!badge) { badge = document.createElement('span'); badge.className = 'nav-badge'; els.navKey.appendChild(badge); }
@@ -553,8 +556,9 @@
   function render(opts) {
     const signedIn = !!(sb && session);
     els.signedOut.hidden = signedIn;
-    els.signedIn.hidden = !signedIn;
-    els.addBtn.hidden = !signedIn;
+    els.rules.hidden = !signedIn || rulesOk();
+    els.signedIn.hidden = !signedIn || !rulesOk();
+    els.addBtn.hidden = !signedIn || !rulesOk();
     els.profileBox.hidden = !(signedIn && me);
     renderNavBadge();
     if (!signedIn) { if (openId) closeConvo(); return; }
@@ -605,7 +609,8 @@
     const p = personById(id);
     if (!p) return;
     const wasOpen = !!openId;
-    if (id !== openId) { els.text.value = ''; growText(); }
+    if (!rulesOk()) return;   // agreed to first, on this screen
+    if (id !== openId) { if (openId && window.HustlVnote) window.HustlVnote.stop(); els.text.value = ''; growText(); }
     openId = id;
     els.convo.hidden = false;
     els.placeholder.hidden = true;
@@ -620,6 +625,7 @@
 
   function closeConvo(fromHistory) {
     if (!openId) return;
+    if (window.HustlVnote) window.HustlVnote.stop();
     openId = null;
     menu(false);
     els.convo.hidden = true;
@@ -636,9 +642,10 @@
     const body = document.createElement('p');
     body.className = 'note-body';
     body.textContent = m.body || preview(m);
-    if (m.media_path) { li.classList.add('photo'); li.appendChild(polaroidEl(m, mine)); if (!m.body) body.hidden = true; }
+    if (m.media_type === 'audio') { li.appendChild(window.HustlVnote.player(m.id, window.HustlVnote.secsOf(m.media_path), () => photoUrl(m))); if (!m.body) body.hidden = true; }
+    else if (m.media_path) { li.classList.add('photo'); li.appendChild(polaroidEl(m, mine)); if (!m.body) body.hidden = true; }
     if (mine && m.media_path && m.status === 'pending' && navigator.onLine) {
-      const bar = document.createElement('div'); bar.className = 'upload-bar'; bar.setAttribute('aria-label', 'Uploading photo'); li.appendChild(bar);
+      const bar = document.createElement('div'); bar.className = 'upload-bar'; bar.setAttribute('aria-label', m.media_type === 'audio' ? 'Sending voice note' : 'Uploading photo'); li.appendChild(bar);
     }
     const meta = document.createElement('span');
     meta.className = 'note-meta';
@@ -647,8 +654,8 @@
     if (mine) {
       const s = document.createElement('span');
       s.className = 'note-status';
-      s.textContent = m.status === 'pending' ? (m.media_path && navigator.onLine ? '⏳ sending photo…' : '⏳ waiting to send')
-        : m.status === 'failed' ? (m.lost ? 'Not sent: the photo was lost, please take it again' : 'Not sent: follow each other to chat')
+      s.textContent = m.status === 'pending' ? (m.media_path && navigator.onLine ? (m.media_type === 'audio' ? '⏳ sending…' : '⏳ sending photo…') : '⏳ waiting to send')
+        : m.status === 'failed' ? (m.lost ? (m.media_type === 'audio' ? 'Not sent: the recording was lost' : 'Not sent: the photo was lost, please take it again') : 'Not sent: follow each other to chat')
           : m.read_at ? '✓✓ Read' : '✓ Sent';
       meta.appendChild(s);
     }
@@ -699,6 +706,7 @@
   function growText() {
     els.text.style.height = 'auto';
     els.text.style.height = Math.min(els.text.scrollHeight, 160) + 'px';
+    drawVn();
   }
 
   /* ---------------- Follows ---------------- */
@@ -791,7 +799,7 @@
       if (data && data.ok === false && data.error !== 'already') { els.reportMsg.textContent = 'You’ve sent the most reports allowed for today. Please try again tomorrow.'; return; }
       els.report.close();
       const was = data && data.error === 'already';
-      const done = alsoBlock && personById(p.id) ? await doBlock(p) : false;
+      const done = alsoBlock ? await doBlock(p) : false;
       H.toast((was ? `You already reported ${p.display_name} today.` : 'Report sent. Thank you.') + (done ? ` ${p.display_name} is blocked.` : ''), { duration: 6000 });
     } catch { els.reportMsg.textContent = generic; }
     finally { btn.disabled = false; }
@@ -892,6 +900,9 @@
     els.photoClose.addEventListener('click', () => els.photoView.close());
     els.photoView.addEventListener('click', e => { if (e.target === els.photoView) els.photoView.close(); });
     els.text.addEventListener('input', growText);
+    if (window.HustlVnote) drawVn = window.HustlVnote.attach(els.composer, els.text, els.vn, () => isMutual(personById(openId)), (blob, secs, ext) => sendPhoto(blob, { type: 'audio', ext, secs }));
+    els.rulesYes.addEventListener('click', () => { try { localStorage.setItem('hustl:rules', '1'); } catch {} render(); openWanted(); });
+    addEventListener('hustl:groups', renderNavBadge);
     els.text.addEventListener('keydown', e => {
       // Enter sends on a keyboard; on a phone Enter makes a new line and the button sends.
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) {
@@ -925,6 +936,7 @@
   }
 
   window.HustlChat = {
+    tools: { shrink, avatarEl, colorFor, tellServer, report: openReport },
     refresh, open: openConvo, close: () => closeConvo(), confirm: confirmBox,
     get me() { return me; }, get people() { return people; }, get messages() { return msgs; },
   };

@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.21.0">
+  <link rel="stylesheet" href="styles.css?v=2.22.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -114,6 +114,15 @@
           <b id="carryTitle"></b>
           <ul id="carryList"></ul>
           <div class="row end"><button class="btn small" type="button" id="carryGo"></button></div>
+        </aside>
+        <!-- New here? The welcome tour (hidden once taken or put away) -->
+        <aside class="phone-card tour-card" id="tourCard" hidden>
+          <span class="phone-ico tour-ico" aria-hidden="true">🎧</span>
+          <div class="phone-text"><b>New here?</b><span>Take a one-minute tour of Hustl.</span></div>
+          <div class="phone-actions">
+            <button class="btn small" type="button" id="tourGo">Show me</button>
+            <button class="icon-plain" type="button" id="tourNo" aria-label="Not now"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
+          </div>
         </aside>
         <!-- Phones: install Hustl, then turn on reminder alarms (hidden when there's nothing to do) -->
         <aside class="phone-card" id="phoneCard" hidden>
@@ -295,6 +304,7 @@
             <figcaption id="vuCap"><span>Last 7 days</span><span class="vu-brand" aria-hidden="true">VU · Hi-Fi</span></figcaption>
             <div class="vu-meter" id="vuMeter" role="img" aria-label="Tasks completed in the last 7 days"></div>
           </figure>
+          <button class="btn ghost report-btn" type="button" data-report="tasks">📊 Monthly report</button>
         </div>
       </section>
 
@@ -315,6 +325,18 @@
             <button class="btn" type="button" id="goSignIn">Sign in from Settings</button>
           </div>
 
+          <div class="panel postcard" id="rulesPanel" hidden>
+            <p class="hand big">Before you chat</p>
+            <ul class="rules">
+              <li>Be kind. No bullying, threats, hate or sexual content.</li>
+              <li>Nothing illegal, and no scams or spam.</li>
+              <li>Don’t share other people’s private details.</li>
+              <li>You can block or report anyone. Breaking the rules can cost an account.</li>
+            </ul>
+            <p class="note">By tapping “I agree” you accept the <a class="linkish" href="terms.html">terms and chat rules</a>. <a class="linkish" href="privacy.html">Privacy</a></p>
+            <button class="btn" type="button" id="rulesYes">I agree</button>
+          </div>
+
           <div id="chatsSignedIn" hidden>
             <div class="segmented wide friend-tabs" role="tablist" aria-label="Friends">
               <button class="dial-btn" type="button" role="tab" data-friend-tab="chats" aria-selected="true" aria-controls="friendsChats">Chats</button>
@@ -333,6 +355,11 @@
             </div>
             <p class="note offline-msg" id="socialOffline" hidden>Radio's off… reconnect to chat. Showing your saved friends list.</p>
 
+            <section class="people" id="groupsSec" aria-labelledby="groupsTitle" hidden>
+              <div class="people-head"><h3 id="groupsTitle">Groups</h3><button class="btn ghost small" type="button" id="groupNew">＋ New group</button></div>
+              <p class="note" id="groupsNote">Chat with several friends at once.</p>
+              <ul class="plain-list" id="groupsList"></ul>
+            </section>
             <section class="people" id="friendsSec" aria-labelledby="friendsTitle">
               <h3 id="friendsTitle">Friends</h3>
               <ul class="person-list" id="friendsList"></ul>
@@ -418,6 +445,7 @@
             </button>
             <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
             <input type="file" id="photoPick" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+            <button class="btn vn-rec" type="button" id="composerVn" aria-label="Record a voice note" title="Record a voice note" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></button>
             <button class="btn send-btn" type="submit" id="composerSend" aria-label="Send">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/></svg>
             </button>
@@ -601,6 +629,7 @@
           <h3>Day by day</h3>
           <ol class="money-list" id="moneyList"></ol>
           <p class="note" id="moneyEmpty">Nothing spent in this month yet.</p>
+          <button class="btn ghost small" type="button" data-report="money">📊 Monthly report</button>
           <button class="btn ghost small" type="button" id="moneyExport">⬇ Download as a spreadsheet</button>
         </div>
         </div>
@@ -657,7 +686,7 @@
               <button class="btn ghost" type="button" id="acctCreate">Create account</button>
             </div>
             <button class="linkish" type="button" id="acctForgot">Forgot password?</button>
-            <p class="note privacy-line">See <a href="privacy.html">what Hustl stores and who can see it</a>.</p>
+            <p class="note privacy-line">By creating an account you accept the <a href="terms.html">terms and chat rules</a>. See <a href="privacy.html">what Hustl stores and who can see it</a>.</p>
           </form>
           <div id="acctSignedIn" hidden>
             <p class="note">Signed in as <b id="acctEmailShow"></b></p>
@@ -721,6 +750,21 @@
           <p class="note spaced" id="summaryNote"></p>
         </div>
 
+        <div class="panel" id="eveningPanel">
+          <h3>Evening check-in</h3>
+          <label class="toggle" id="eveRow" hidden>
+            <input type="checkbox" id="eveToggle">
+            <span class="toggle-switch" aria-hidden="true"></span>
+            <span>Check in with me in the evening <small>One notification: what’s left, and a reminder to add today’s spending.</small></span>
+          </label>
+          <div id="eveTimeRow" hidden>
+            <label class="field-label" for="eveTime">Time</label>
+            <input id="eveTime" class="field summary-time" type="time" step="60" required>
+          </div>
+          <p class="note spaced" id="eveNote"></p>
+          <button class="btn ghost" type="button" id="eveOpen">🌙 Check in now</button>
+        </div>
+
         <div class="panel" id="notifyPanel" hidden>
           <h3>Chat notifications</h3>
           <label class="toggle">
@@ -741,6 +785,14 @@
           <h3>Reports <span id="reportsCount"></span></h3>
           <p class="note" id="reportsNone">Nothing to look at.</p>
           <ul class="reports-list" id="reportsList"></ul>
+        </div>
+
+        <div class="panel" id="langPanel">
+          <h3>Language</h3>
+          <label class="sr-only" for="langSelect">Language</label>
+          <select id="langSelect" class="field" translate="no"></select>
+          <p class="note spaced">What you write is never translated. Some longer texts are still in English.</p>
+          <button class="btn ghost" type="button" id="tourAgain">🎧 Take the welcome tour</button>
         </div>
 
         <div class="panel" id="voicePanel">
@@ -1040,6 +1092,128 @@
         <button class="btn" type="submit">Save</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Evening check-in -->
+  <dialog class="search-dlg cal-dlg" id="eveDlg" aria-label="Evening check-in">
+    <div class="cal-head"><b>🌙 Evening check-in</b><button class="btn ghost small" type="button" id="eveClose">Close</button></div>
+    <div class="cal-body">
+      <p class="hand big" id="eveHead"></p>
+      <h4>Left today</h4>
+      <p class="note" id="eveNone"></p>
+      <ul class="plan-list" id="eveLeft"></ul>
+      <button class="btn ghost small" type="button" id="eveAll" hidden>Move all to tomorrow</button>
+      <h4>Today’s spending</h4>
+      <p class="note" id="eveSpent"></p>
+      <form class="plan-add eve-add" id="eveForm" autocomplete="off" novalidate>
+        <label class="sr-only" for="eveAmount">Amount in rupees</label>
+        <input id="eveAmount" class="field" type="text" inputmode="decimal" maxlength="14" placeholder="₹ Amount">
+        <label class="sr-only" for="eveCat">Category</label>
+        <select id="eveCat" class="field"></select>
+        <label class="sr-only" for="eveWhat">What was it?</label>
+        <input id="eveWhat" class="field" type="text" maxlength="200" placeholder="What was it? (optional)" enterkeyhint="done">
+        <button class="btn small" type="submit">Add</button>
+      </form>
+      <p class="dlg-msg" id="eveMsg" role="alert"></p>
+      <button class="btn" type="button" id="evePlan">🗓 Plan tomorrow</button>
+    </div>
+  </dialog>
+
+  <!-- Monthly report -->
+  <dialog class="search-dlg cal-dlg" id="reportMonthDlg" aria-label="Monthly report">
+    <div class="cal-head">
+      <button class="icon-plain" type="button" id="repPrev" aria-label="Previous month"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
+      <b id="repMonth" aria-live="polite"></b>
+      <button class="icon-plain" type="button" id="repNext" aria-label="Next month"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5L16 12l-6.5 6.5"/></svg></button>
+      <button class="btn ghost small" type="button" id="repClose">Close</button>
+    </div>
+    <div class="cal-body" id="repBody"></div>
+    <div class="list-add rep-foot">
+      <label class="check-row"><input type="checkbox" id="repMoney"> <span>With money</span></label>
+      <button class="btn" type="button" id="repShare">Share as a picture</button>
+    </div>
+  </dialog>
+
+  <!-- A group chat -->
+  <dialog class="search-dlg group-dlg" id="groupDlg" aria-labelledby="groupTitle">
+    <div class="cal-head">
+      <b id="groupTitle"></b>
+      <button class="btn ghost small" type="button" id="groupPeople">👥 People</button>
+      <button class="btn ghost small" type="button" id="groupClose">Close</button>
+    </div>
+    <ol class="note-list" id="groupNotes" aria-live="polite"></ol>
+    <form class="composer" id="groupForm" novalidate>
+      <label class="sr-only" for="groupText">Write a note</label>
+      <textarea id="groupText" class="field" rows="1" maxlength="4000" placeholder="Write a note…" enterkeyhint="send"></textarea>
+      <button class="icon-plain mic-btn" type="button" data-mic="groupText" aria-label="Speak a message" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
+      <button class="icon-plain camera-btn" type="button" id="groupPhoto" aria-label="Send a photo" title="Send a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3.2l1.6-2.5h6.4l1.6 2.5H20v10H4z"/><circle cx="12" cy="13" r="3.6"/></svg></button>
+      <input type="file" id="groupPick" accept="image/*" hidden>
+      <button class="btn vn-rec" type="button" id="groupVn" aria-label="Record a voice note" title="Record a voice note" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></button>
+      <button class="btn send-btn" type="submit" id="groupSend" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/></svg></button>
+    </form>
+  </dialog>
+  <dialog class="dlg" id="groupNewDlg" aria-labelledby="groupNewTitle">
+    <form id="groupNewForm" novalidate>
+      <h3 id="groupNewTitle">New group</h3>
+      <label class="field-label" for="groupName">Name</label>
+      <input id="groupName" class="field" type="text" maxlength="40" autocomplete="off" placeholder="e.g. Weekend trip">
+      <div class="icon-row" id="groupIcons" role="group" aria-label="Picture"></div>
+      <p class="dlg-msg" id="groupNewMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="groupNewCancel">Cancel</button>
+        <button class="btn" type="submit" id="groupNewSave">Make it</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dlg" id="groupPeopleDlg" aria-labelledby="groupPeopleTitle">
+    <h3 id="groupPeopleTitle">People in this group</h3>
+    <ul class="plain-list" id="groupPeopleList"></ul>
+    <div id="groupInviteBox">
+      <span class="field-label">Invite a friend</span>
+      <div class="money-cats" id="groupFriends" role="group" aria-label="Invite a friend"></div>
+      <p class="note" id="groupFriendsNone">Friends who follow you back show up here.</p>
+    </div>
+    <label class="check-row"><input type="checkbox" id="groupMute"> <span>Tell me about new messages</span></label>
+    <div class="row">
+      <button class="btn ghost small" type="button" id="groupRename">Change name</button>
+      <button class="linkish danger" type="button" id="groupLeave"></button>
+    </div>
+    <div class="row end"><button class="btn" type="button" id="groupPeopleClose">Done</button></div>
+  </dialog>
+
+  <!-- Report an answer of Hustl AI -->
+  <dialog class="dlg" id="aiFlagDlg" aria-labelledby="aiFlagTitle">
+    <form id="aiFlagForm" novalidate>
+      <h3 id="aiFlagTitle">Report this answer</h3>
+      <p class="note wrap-any" id="aiFlagText" translate="no"></p>
+      <fieldset class="reasons"><legend class="sr-only">What’s wrong?</legend>
+        <label><input type="radio" name="aiReason" value="harmful"> Harmful or dangerous</label>
+        <label><input type="radio" name="aiReason" value="offensive"> Offensive</label>
+        <label><input type="radio" name="aiReason" value="wrong"> Wrong or misleading</label>
+        <label><input type="radio" name="aiReason" value="other"> Something else</label>
+      </fieldset>
+      <p class="note">Your question and this answer are sent to the person who runs Hustl.</p>
+      <p class="dlg-msg" id="aiFlagMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="aiFlagCancel">Cancel</button>
+        <button class="btn" type="submit">Send report</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Welcome tour -->
+  <dialog class="tour-dlg" id="tourDlg" aria-labelledby="tourTitle" aria-describedby="tourText">
+    <div class="tour-hole" id="tourHole" aria-hidden="true" hidden></div>
+    <div class="tour-box" id="tourBox">
+      <h3 id="tourTitle"></h3>
+      <p id="tourText"></p>
+      <div class="row tour-row">
+        <button class="linkish" type="button" id="tourSkip">Skip</button>
+        <span class="muted" id="tourCount"></span>
+        <button class="btn ghost small" type="button" id="tourBack">Back</button>
+        <button class="btn small" type="button" id="tourNext">Next</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Focus timer -->
@@ -1395,25 +1569,31 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.21.0"></script>
+  <script src="i18n.js?v=2.22.0"></script>
+  <script src="config.js?v=2.22.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.21.0" defer></script>
-  <script src="sync.js?v=2.21.0" defer></script>
-  <script src="chat.js?v=2.21.0" defer></script>
-  <script src="ai.js?v=2.21.0" defer></script>
-  <script src="money.js?v=2.21.0" defer></script>
-  <script src="goals.js?v=2.21.0" defer></script>
-  <script src="split.js?v=2.21.0" defer></script>
-  <script src="account.js?v=2.21.0" defer></script>
-  <script src="summary.js?v=2.21.0" defer></script>
-  <script src="notify.js?v=2.21.0" defer></script>
-  <script src="calendar.js?v=2.21.0" defer></script>
-  <script src="planner.js?v=2.21.0" defer></script>
-  <script src="voice.js?v=2.21.0" defer></script>
-  <script src="lists.js?v=2.21.0" defer></script>
-  <script src="streaks.js?v=2.21.0" defer></script>
-  <script src="focus.js?v=2.21.0" defer></script>
-  <script src="search.js?v=2.21.0" defer></script>
-  <script src="lock.js?v=2.21.0" defer></script>
+  <script src="app.js?v=2.22.0" defer></script>
+  <script src="sync.js?v=2.22.0" defer></script>
+  <script src="vnote.js?v=2.22.0" defer></script>
+  <script src="chat.js?v=2.22.0" defer></script>
+  <script src="groups.js?v=2.22.0" defer></script>
+  <script src="ai.js?v=2.22.0" defer></script>
+  <script src="money.js?v=2.22.0" defer></script>
+  <script src="goals.js?v=2.22.0" defer></script>
+  <script src="split.js?v=2.22.0" defer></script>
+  <script src="account.js?v=2.22.0" defer></script>
+  <script src="summary.js?v=2.22.0" defer></script>
+  <script src="evening.js?v=2.22.0" defer></script>
+  <script src="report.js?v=2.22.0" defer></script>
+  <script src="tour.js?v=2.22.0" defer></script>
+  <script src="notify.js?v=2.22.0" defer></script>
+  <script src="calendar.js?v=2.22.0" defer></script>
+  <script src="planner.js?v=2.22.0" defer></script>
+  <script src="voice.js?v=2.22.0" defer></script>
+  <script src="lists.js?v=2.22.0" defer></script>
+  <script src="streaks.js?v=2.22.0" defer></script>
+  <script src="focus.js?v=2.22.0" defer></script>
+  <script src="search.js?v=2.22.0" defer></script>
+  <script src="lock.js?v=2.22.0" defer></script>
 </body>
 </html>

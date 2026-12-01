@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.21.0';
+  const APP_VERSION = '2.22.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -1125,7 +1125,8 @@
       return;
     }
     if (q.get('chat')) { const id = q.get('chat'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'chat', id }; return; }
-    if (['splits', 'bills', 'lists'].includes(q.get('go'))) { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
+    if (q.get('group')) { const id = q.get('group'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'groups', id }; return; }
+    if (['splits', 'bills', 'lists', 'evening'].includes(q.get('go'))) { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
     if (q.get('go') === 'reports') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'reports' }; return; }
     if (!q.get('alarm') || !['done', 'snooze'].includes(q.get('do'))) return;
     pendingAlarmAction = { id: q.get('alarm'), action: q.get('do') };
@@ -2083,14 +2084,14 @@
       const m = e.data || {};
       if (m.type === 'push') {   // a push arrived while Hustl is open and in front: ring here / fetch the new reminder
         if (m.data && m.data.kind === 'summary') toast(`${m.data.title}: ${String(m.data.body || '').split('\n')[0]}`, { duration: 8000 });
-        if (m.data && m.data.kind === 'chat') { emit('push', m.data); return; }   // chat.js fetches it (and shows it, unless that chat is open)
+        if (m.data && ['chat', 'group', 'evening'].includes(m.data.kind)) { emit('push', m.data); return; }   // chat.js fetches it (and shows it, unless that chat is open)
         if (m.data && m.data.kind === 'report') { toast('⚑ ' + m.data.body, { duration: 8000 }); emit('push', m.data); return; }
         if (m.data && ['bill', 'split', 'list'].includes(m.data.kind)) { toast(`${m.data.title}: ${m.data.body}`, { duration: 8000 }); emit('push', m.data); return; }
         scheduleAlarms();
         if (window.HustlSync) window.HustlSync.syncNow();
         return;
       }
-      if (['chat', 'reports', 'splits', 'bills', 'lists'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
+      if (['chat', 'reports', 'splits', 'bills', 'lists', 'groups', 'evening'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
       if (m.type !== 'alarm' || !m.id) return;
       if (ringing === m.id) closeAlarm();
       if (m.action === 'done') await completeAlarm(m.id);

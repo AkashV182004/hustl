@@ -183,6 +183,10 @@ Track what you spend each month, in rupees.
 - **Savings:** goals with money put in or taken out (`money_goals`, `money_goal_moves`); never counted as spending.
 - **Split:** bills shared with Hustl friends or just names. The friend says "I've paid", the payer confirms. Only records, no payments.
   The payer sees every share, a friend only their own. `split_*` functions and `my_splits` in `supabase.sql`; needs a connection.
+- **Hustl AI:** "spent 250 on lunch" or **Scan a bill** in Money; each card has Undo. It sees totals and past entries (to answer
+  "how much on food this month?") only if the person turns on **Let Hustl AI see my Money** in Settings (off by default, per account).
+- Saved on the device first (works offline and signed out), synced to your account and other devices when signed in
+  (`expenses`, `incomes`, `money_repeats` and `money_budget` in `supabase.sql`; only you can see yours). Included in Backup / Restore.
 
 ## Voice, day planner, AI chats, shared lists, streak board (2.21)
 
@@ -194,10 +198,18 @@ Track what you spend each month, in rupees.
 - **Shared lists** (`lists.js`, `shared_list*` tables, `list_*` functions): the owner invites friends, who join or not. Lines work
   offline and are live. Nothing is written except through the functions; only people who joined can read the lines.
 - **Streak board** (`streaks.js`, `streak_share`, `streak_board()`): off until switched on; you see friends who share, they see you.
-- **Hustl AI:** "spent 250 on lunch" or **Scan a bill** in Money; each card has Undo. It sees totals and past entries (to answer
-  "how much on food this month?") only if the person turns on **Let Hustl AI see my Money** in Settings (off by default, per account).
-- Saved on the device first (works offline and signed out), synced to your account and other devices when signed in
-  (`expenses`, `incomes`, `money_repeats` and `money_budget` in `supabase.sql`; only you can see yours). Included in Backup / Restore.
+
+## Voice notes, groups, evening check-in, report, languages, tour, stores (2.22)
+
+- **Voice notes** (`vnote.js`): up to 2 minutes, recorded in the chat, kept like photos (private bucket, 7 days).
+- **Group chats** (`groups.js`, `group_*` in `supabase.sql`): up to 20 people, invited by the owner. Someone who joins sees what is
+  written from then on. Files live in `{sender}/g-{group}/…`; blocking hides people from each other there too.
+- **Chat rules** (`terms.html`): agreed to once before chatting. `delete.html` explains deleting an account from the web.
+- **Evening check-in** (`evening.js`) and **monthly report** (`report.js`): on the device; the notification comes from the "push" function.
+- **Languages** (`i18n.js`, `lang/*.json`): English text → translation, `{0}` stands for anything. What people write is never touched.
+  To add a language: add a file, list it in `i18n.js` and `sw.js`.
+- **Welcome tour** (`tour.js`). **Reporting a Hustl AI answer:** ⚑ under it; admins read them in Settings.
+- **App stores:** see `store/PLAY-STORE.md`. Pictures: `node tests/make-store.mjs`.
 
 ## Hustl AI (the AI tab)
 An assistant powered by **Google Gemini** (`gemini-3.8-flash`). It sees your tasks and reminders and can add tasks,

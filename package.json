@@ -1,10 +1,10 @@
 {
   "name": "hustl",
-  "version": "2.21.0",
+  "version": "2.22.0",
   "private": true,
   "description": "Hustl — an offline-first to-do list PWA with a vinyl daily streak.",
   "scripts": {
-    "test": "node tests/version.mjs && node tests/sql.mjs && node tests/phase1.mjs && node tests/lock.mjs && node tests/sync.mjs && node tests/social.mjs && node tests/chat.mjs && node tests/safety.mjs && node tests/notify.mjs && node tests/repeat.mjs && node tests/journal.mjs && node tests/daily.mjs && node tests/alarms.mjs && node tests/webpush.mjs && node tests/pushfn.mjs && node tests/push.mjs && node tests/mobile.mjs && node tests/money.mjs && node tests/money2.mjs && node tests/money3.mjs && node tests/split.mjs && node tests/account.mjs && node tests/edit.mjs && node tests/plan.mjs && node tests/tasks.mjs && node tests/calendar.mjs && node tests/focus.mjs && node tests/planner.mjs && node tests/voice.mjs && node tests/lists.mjs && node tests/search.mjs && node tests/aifn.mjs && node tests/ai.mjs",
+    "test": "node tests/version.mjs && node tests/sql.mjs && node tests/phase1.mjs && node tests/lock.mjs && node tests/sync.mjs && node tests/social.mjs && node tests/chat.mjs && node tests/safety.mjs && node tests/notify.mjs && node tests/repeat.mjs && node tests/journal.mjs && node tests/daily.mjs && node tests/alarms.mjs && node tests/webpush.mjs && node tests/pushfn.mjs && node tests/push.mjs && node tests/mobile.mjs && node tests/money.mjs && node tests/money2.mjs && node tests/money3.mjs && node tests/split.mjs && node tests/account.mjs && node tests/edit.mjs && node tests/plan.mjs && node tests/tasks.mjs && node tests/calendar.mjs && node tests/focus.mjs && node tests/planner.mjs && node tests/voice.mjs && node tests/lists.mjs && node tests/groups.mjs && node tests/more.mjs && node tests/search.mjs && node tests/aifn.mjs && node tests/ai.mjs",
     "test:sql": "node tests/sql.mjs",
     "test:app": "node tests/phase1.mjs",
     "test:lock": "node tests/lock.mjs",

@@ -35,7 +35,7 @@
 <main>
   <a class="back" href="./">← Back to Hustl</a>
   <h1>Privacy</h1>
-  <p class="muted">What Hustl stores, where it goes, who can see it, and how to delete it. Last updated 1 December 2026.</p>
+  <p class="muted">What Hustl stores, where it goes, who can see it, and how to delete it. Last updated 2 December 2026.</p>
 
   <section>
     <h2>In short</h2>
@@ -61,12 +61,13 @@
     <p>No email or phone number is asked for. These are kept on the server:</p>
     <ul>
       <li><b>Account:</b> your username, display name and User ID. Your password is stored only in scrambled form (a bcrypt hash), and your recovery code only as a hash.</li>
-      <li><b>Your lists:</b> tasks, streak, notes, reminders, spending, income, repeats and bills, budgets, savings goals, day plans and your morning summary time.</li>
+      <li><b>Your lists:</b> tasks, streak, notes, reminders, spending, income, repeats and bills, budgets, savings goals, day plans, and your morning summary and evening check-in times.</li>
       <li><b>Splits:</b> bills you split: what it was, the amounts, who is in it (including names you type for people not on Hustl) and what is paid back.</li>
       <li><b>Shared lists:</b> their names, lines, who is in them, and who added or ticked each line.</li>
       <li><b>Streak board:</b> whether you share your streak, and your time zone for working it out.</li>
-      <li><b>Chats:</b> messages and photos you send to friends, who follows whom, and people you blocked.</li>
+      <li><b>Chats and groups:</b> messages, photos and voice notes you send, the groups you are in, who follows whom, and people you blocked.</li>
       <li><b>Notifications:</b> if you allow them, your device’s push address, its time zone and browser type, and your notification choices.</li>
+      <li><b>Reported answers:</b> if you report an answer of Hustl AI, your question and that answer.</li>
       <li><b>Hustl AI:</b> whether you are 18 or over (not your date of birth), and how many messages you sent each day (for the daily limit). Hustl’s server passes the conversation on without storing it; it is kept only on your device.</li>
     </ul>
     <p>The sign-in service also records technical details such as IP address, browser and sign-in times, to keep accounts safe.</p>
@@ -75,15 +76,15 @@
   <section>
     <h2>Who can see it</h2>
     <ul>
-      <li><b>Other users:</b> not your lists or spending. People you follow, or who follow you, see your display name and User ID. Anyone who enters your exact User ID can see your display name, unless you blocked them. Only you and the friend you chat with see that chat. If you split a bill, each friend in it sees what it was, the total, their own share and that you paid; you see every share. Everyone who joined a shared list sees its lines, who added and ticked them, and the display names of everyone in it, friends of yours or not. If you share your streak, friends who follow you back and share theirs see your streak, your best, how many of the last 7 days you ticked something, and whether you did today.</li>
+      <li><b>Other users:</b> not your lists or spending. People you follow, or who follow you, see your display name and User ID. Anyone who enters your exact User ID can see your display name, unless you blocked them. Only you and the friend you chat with see that chat. In a group, everyone who has joined sees what is written from the time they joined, and the display names of everyone in it, friends of yours or not (people you block are hidden from you, and you from them). If you split a bill, each friend in it sees what it was, the total, their own share and that you paid; you see every share. Everyone who joined a shared list sees its lines, who added and ticked them, and the display names of everyone in it, friends of yours or not. If you share your streak, friends who follow you back and share theirs see your streak, your best, how many of the last 7 days you ticked something, and whether you did today.</li>
       <li><b>The person who runs Hustl:</b> manages the server and could technically open what is stored there. Chats are protected on the way and by access rules, but they are <b>not end-to-end encrypted</b>. Don’t send passwords or bank details.</li>
-      <li><b>Reports:</b> if you report someone, the person who runs Hustl sees your report and, if you leave it ticked, up to the last 30 messages between you two. The reported person isn’t told who reported them.</li>
+      <li><b>Reports:</b> if you report someone, the person who runs Hustl sees your report and, if you leave it ticked, up to the last 30 messages between you two, and theirs in groups you share. If you report an answer of Hustl AI, they see your question and the answer, not your name. The reported person isn’t told who reported them.</li>
     </ul>
   </section>
 
   <section>
     <h2>Hustl AI and Google</h2>
-    <p>When you send Hustl AI a message, these go to Google’s Gemini service to get the answer: your recent messages in that conversation, any photo you attach, your tasks and reminders, your plan for today and tomorrow, the name of that chat, and your local time. Each chat sends only its own messages; shared lists and the streak board are never sent.</p>
+    <p>When you send Hustl AI a message, these go to Google’s Gemini service to get the answer: your recent messages in that conversation, any photo you attach, your tasks and reminders, your plan for today and tomorrow, the name of that chat, the language you use Hustl in, and your local time. Each chat sends only its own messages; shared lists and the streak board are never sent.</p>
     <p>Your Money is <b>not</b> sent unless you turn on “Let Hustl AI see my Money” in Settings. Then totals for three months, your budgets, repeats and the latest 30 expenses go along too (never savings goals or splits). Amounts you mention in the conversation, or that are on a bill you photograph, are part of the conversation and are sent either way.</p>
     <p>Hustl currently uses Gemini’s free tier. Google says it uses what is sent on the free tier to improve its products, that people may read it, and not to send sensitive, confidential or personal information. So <b>leave such things out of what you send to Hustl AI</b>. See Google’s <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API terms</a>.</p>
     <p>Google’s terms are for adults, so Hustl AI is for people aged 18 and over. It asks when you were born before you first use it; only whether you are old enough is kept.</p>
@@ -96,18 +97,19 @@
       <li><b>Supabase</b> keeps the database, photos and sign-in (servers in Ireland).</li>
       <li><b>GitHub Pages</b> delivers the app itself, and sees your IP address when you load it.</li>
       <li><b>Google</b> answers Hustl AI, as above.</li>
-      <li><b>Your browser’s push service</b> (Google, Apple, Mozilla or Microsoft) delivers notifications. Their content (a reminder, or who wrote and what they said, a bill, a split or a shared list) is encrypted, so the service can’t read it. They can appear on your lock screen; Settings → Chat notifications can hide the text.</li>
+      <li><b>Your browser’s push service</b> (Google, Apple, Mozilla or Microsoft) delivers notifications. Their content (a reminder, or who wrote and what they said, a bill, a split, a shared list, a group or the evening check-in) is encrypted, so the service can’t read it. They can appear on your lock screen; Settings → Chat notifications can hide the text.</li>
     </ul>
   </section>
 
   <section>
     <h2>How long it is kept</h2>
     <ul>
-      <li><b>Chat messages:</b> deleted 7 days after they are sent. Photos can’t be opened after 7 days; the files are removed when the sender next uses Hustl.</li>
+      <li><b>Chat and group messages:</b> deleted 7 days after they are sent. Photos and voice notes can’t be opened after 7 days; the files are removed when the sender next uses Hustl.</li>
       <li><b>Reports:</b> kept with the messages they include until the person who runs Hustl removes them, or until either account is deleted.</li>
       <li><b>Removed tasks, reminders and money entries:</b> marked as removed, so your other devices remove them too, and kept in that form until you delete your account.</li>
       <li><b>Splits:</b> until the person who paid deletes the split or their account. If your account is deleted, your name stays in their record.</li>
       <li><b>Shared lists:</b> until the person who made the list deletes it or their account. Lines you added stay in lists others made, without your name, if your account is deleted. Removed lines are deleted later.</li>
+      <li><b>Groups:</b> until the person who made the group deletes it or their account.</li>
       <li><b>Everything else:</b> until you remove it or delete your account. Copies in providers’ logs can last a little longer.</li>
     </ul>
   </section>
@@ -116,7 +118,7 @@
     <h2>Your choices</h2>
     <ul>
       <li><b>Get a copy:</b> Settings → Backup → Export JSON, or Money → Download as a spreadsheet.</li>
-      <li><b>Delete everything:</b> Settings → Password &amp; account → Delete my account. It removes your data from the server straight away and can’t be undone.</li>
+      <li><b>Delete everything:</b> Settings → Password &amp; account → Delete my account, in the app or <a href="delete.html">in any browser</a>. It removes your data from the server straight away and can’t be undone.</li>
       <li><b>Block or report someone:</b> open the chat and tap ⋮ at the top.</li>
       <li><b>Camera, microphone and notifications:</b> used only if you allow them. You can turn them off in your phone’s settings.</li>
       <li><b>Hustl AI:</b> simply don’t use it, and nothing is sent to Google. Settings → Hustl AI controls whether it sees your Money. “Clear this chat” removes a conversation from your device.</li>
@@ -126,6 +128,7 @@
 
   <section>
     <h2>Questions</h2>
+    <p>See also the <a href="terms.html">terms and chat rules</a>.</p>
     <p>Hustl is made by AkashV182004. Ask on the <a href="https://github.com/AkashV182004/hustl/issues" target="_blank" rel="noopener noreferrer">project page</a>. It is public, so don’t post private details there.</p>
     <p class="muted">If this page changes in an important way, the date at the top changes too.</p>
   </section>

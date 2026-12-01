@@ -124,7 +124,7 @@ fake.noBlocks = false;
 console.log('\n▶ privacy page');
 const { page: P } = await device('privacy', { colorScheme: 'light' });
 await P.click('.radio-key[data-screen="settings"]');
-ok(await P.locator('.privacy-line a').isVisible() && await P.locator('#privacyLink').isVisible() && (await P.locator('.ai-privacy a').getAttribute('href')) === 'privacy.html', 'linked where you sign up, in Settings and under Hustl AI');
+ok(await P.locator('.privacy-line a[href="privacy.html"]').isVisible() && await P.locator('#privacyLink').isVisible() && (await P.locator('.ai-privacy a').getAttribute('href')) === 'privacy.html', 'linked where you sign up, in Settings and under Hustl AI');
 await P.click('#privacyLink'); await P.waitForSelector('h1');
 ok(await P.locator('h1').textContent() === 'Privacy' && P.url().endsWith('/privacy.html'), 'it opens');
 for (const s of ['On your device', 'With an account', 'Who can see it', 'Hustl AI and Google', 'How long it is kept', 'Your choices']) ok(await P.locator('h2', { hasText: s }).count() === 1, `covers: ${s}`);

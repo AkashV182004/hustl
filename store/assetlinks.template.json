@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.github.akashv182004.hustl",
+      "sha256_cert_fingerprints": ["PUT-THE-SHA-256-FROM-PLAY-CONSOLE-APP-SIGNING-HERE"]
+    }
+  }
+]

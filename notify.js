@@ -57,6 +57,10 @@
     els.reports.hidden = false;
     els.none.hidden = list.length > 0;
     els.count.textContent = list.length ? `(${list.length})` : '';
+    let ai = [];
+    try { const r = await S.client.rpc('admin_ai_reports'); if (!r.error && Array.isArray(r.data)) ai = r.data; } catch {}
+    els.none.hidden = list.length + ai.length > 0;
+    els.count.textContent = list.length + ai.length ? `(${list.length + ai.length})` : '';
     els.list.replaceChildren(...list.map(r => {
       const li = el('li', 'report-item');
       li.append(el('b', '', REASONS[r.reason] || r.reason),
@@ -80,6 +84,14 @@
         await loadReports();
       });
       li.append(b);
+      return li;
+    }), ...ai.map(r => {
+      const li = el('li', 'report-item'), d = el('details'), b = el('button', 'btn ghost small', 'Dealt with');
+      li.append(el('b', '', `Hustl AI answer: ${r.reason}`), el('p', 'note', when(r.at)));
+      d.append(el('summary', '', 'Read it'), el('p', 'report-msg', r.question || '(no words)'), el('p', 'report-msg them', r.answer));
+      b.type = 'button';
+      b.addEventListener('click', async () => { b.disabled = true; const { error: e3 } = await S.client.rpc('admin_ai_report_done', { p_id: r.id }); if (e3) { b.disabled = false; return H.toast('That didn’t work. Please try again.'); } await loadReports(); });
+      li.append(d, b);
       return li;
     }));
   }

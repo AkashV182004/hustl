@@ -1888,4 +1888,446 @@ revoke all on function public.streak_board() from public, anon;
 grant execute on function public.streak_save(boolean, text) to authenticated;
 grant execute on function public.streak_board() to authenticated;
 
+-- ---------------------------------------------------------------------
+-- VOICE NOTES — short recordings in chats. Kept like photos: private bucket, gone after 7 days.
+-- ---------------------------------------------------------------------
+alter table public.messages drop constraint if exists messages_media_type_check;
+alter table public.messages add constraint messages_media_type_check check (media_type in ('image', 'video', 'audio'));
+update storage.buckets set allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/webm', 'video/quicktime', 'audio/webm', 'audio/mp4', 'audio/ogg']
+where id = 'chat-media';
+
+-- ---------------------------------------------------------------------
+-- GROUP CHATS — up to 20 people. The owner invites friends (who follow each other); they join or say no. Someone who joins
+-- sees what is written from then on. Messages last 7 days, like other chats. Files: {sender}/g-{group}/{file} in "chat-media"
+-- ("g-" keeps them apart from the folders of two friends, whatever id a group is given).
+-- ---------------------------------------------------------------------
+create table if not exists public.group_chats (
+  id         uuid primary key,
+  owner_id   uuid not null references public.profiles (id) on delete cascade,
+  name       text not null check (char_length(name) between 1 and 40),
+  icon       text not null default '💬' check (char_length(icon) between 1 and 8),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.group_members (
+  group_id uuid not null references public.group_chats (id) on delete cascade,
+  user_id  uuid not null references public.profiles (id) on delete cascade,
+  status   text not null check (status in ('invited', 'joined', 'out')),   -- out: said no, left or was taken out
+  muted    boolean not null default false,
+  at       timestamptz not null default now(),                             -- when they joined (or were asked, or left)
+  read_at  timestamptz not null default now(),
+  told     boolean not null default false,                                 -- the invitation's notification went out
+  primary key (group_id, user_id)
+);
+create table if not exists public.group_messages (
+  id         uuid primary key,
+  group_id   uuid not null references public.group_chats (id) on delete cascade,
+  sender_id  uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  body       text check (char_length(body) <= 4000),
+  media_path text,
+  media_type text check (media_type in ('image', 'audio')),
+  created_at timestamptz not null default now(),
+  check (body is not null or media_path is not null),
+  check ((media_path is null) = (media_type is null))
+);
+create table if not exists public.group_message_pushes (
+  message_id uuid primary key references public.group_messages (id) on delete cascade,
+  at         timestamptz not null default now()
+);
+create index if not exists group_chats_owner_idx on public.group_chats (owner_id);
+create index if not exists group_members_user_idx on public.group_members (user_id);
+create index if not exists group_messages_group_idx on public.group_messages (group_id, created_at desc);
+create index if not exists group_messages_sender_idx on public.group_messages (sender_id);
+create index if not exists group_messages_created_idx on public.group_messages (created_at);
+alter table public.group_chats enable row level security;
+alter table public.group_members enable row level security;
+alter table public.group_messages enable row level security;
+alter table public.group_message_pushes enable row level security;
+revoke all on public.group_chats, public.group_members, public.group_messages, public.group_message_pushes from public, anon, authenticated;
+grant select, insert on public.group_messages to authenticated;
+
+-- Since when I am in this group (null: I'm not).
+create or replace function public.group_since(p_group uuid)
+returns timestamptz language sql stable security definer set search_path = '' as $$
+  select m.at from public.group_members m where m.group_id = p_group and m.user_id = auth.uid() and m.status = 'joined';
+$$;
+create or replace function public.group_media_since(object_name text)
+returns timestamptz language plpgsql stable security definer set search_path = '' as $$
+declare parts text[] := storage.foldername(object_name); s uuid; g uuid;
+begin
+  if auth.uid() is null or coalesce(array_length(parts, 1), 0) <> 2 or left(parts[2], 2) <> 'g-' then return null; end if;
+  begin s := parts[1]::uuid; g := substring(parts[2] from 3)::uuid; exception when others then return null; end;
+  if public.is_blocked(auth.uid(), s) then return null; end if;
+  return public.group_since(g);
+end $$;
+-- Is there a block between this person and me, either way?
+create or replace function public.group_hides(p_sender uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select p_sender <> auth.uid() and public.is_blocked(auth.uid(), p_sender);
+$$;
+revoke all on function public.group_hides(uuid) from public, anon;
+grant execute on function public.group_hides(uuid) to authenticated;
+revoke all on function public.group_since(uuid) from public, anon;
+revoke all on function public.group_media_since(text) from public, anon;
+grant execute on function public.group_since(uuid) to authenticated;
+grant execute on function public.group_media_since(text) to authenticated;
+
+drop policy if exists "group_messages: read since joining" on public.group_messages;
+create policy "group_messages: read since joining" on public.group_messages for select to authenticated
+  using (created_at > now() - interval '7 days' and created_at >= public.group_since(group_id)
+         and not public.group_hides(sender_id));
+drop policy if exists "group_messages: send" on public.group_messages;
+create policy "group_messages: send" on public.group_messages for insert to authenticated
+  with check (sender_id = (select auth.uid()) and public.group_since(group_id) is not null
+              and (media_path is null or media_path like (sender_id::text || '/g-' || group_id::text || '/%')));
+drop policy if exists "chat-media: read group" on storage.objects;
+create policy "chat-media: read group" on storage.objects for select to authenticated
+  using (bucket_id = 'chat-media' and created_at > now() - interval '7 days' and created_at >= public.group_media_since(name));
+drop policy if exists "chat-media: upload group" on storage.objects;
+create policy "chat-media: upload group" on storage.objects for insert to authenticated
+  with check (bucket_id = 'chat-media' and (storage.foldername(name))[1] = (select auth.uid())::text and public.group_media_since(name) is not null);
+
+create or replace function public.group_messages_before_insert()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  new.created_at := now();   -- server time, never the client's
+  if (select count(*) from public.group_messages where sender_id = new.sender_id and created_at > now() - interval '1 minute') >= 40 then
+    raise exception 'slow down' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+revoke all on function public.group_messages_before_insert() from public, anon, authenticated;
+drop trigger if exists group_messages_before_insert on public.group_messages;
+create trigger group_messages_before_insert before insert on public.group_messages
+  for each row execute function public.group_messages_before_insert();
+
+create or replace function public.group_create(p_id uuid, p_name text, p_icon text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-group:' || me::text));
+  if exists (select 1 from public.group_chats where id = p_id) then
+    if exists (select 1 from public.group_chats where id = p_id and owner_id = me) then return; end if;
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if (select count(*) from public.group_chats where owner_id = me) >= 20 then raise exception 'too many groups' using errcode = 'P0001'; end if;
+  insert into public.group_chats (id, owner_id, name, icon) values (p_id, me, btrim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g')), coalesce(p_icon, '💬'));
+  insert into public.group_members (group_id, user_id, status) values (p_id, me, 'joined');
+end $$;
+
+create or replace function public.group_rename(p_id uuid, p_name text, p_icon text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  update public.group_chats set name = btrim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g')), icon = coalesce(p_icon, icon) where id = p_id and owner_id = auth.uid();
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+end $$;
+
+create or replace function public.group_delete(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  delete from public.group_chats where id = p_id and owner_id = auth.uid();
+end $$;
+
+-- Only the owner invites, and only friends who follow each other. Up to 20 people, 60 invitations a day, and no asking over and over.
+create or replace function public.group_invite(p_id uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform 1 from public.group_chats where id = p_id and owner_id = me for update;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+  if p_person is null or p_person = me or not public.is_mutual(me, p_person) then raise exception 'not a friend' using errcode = '42501'; end if;
+  if exists (select 1 from public.group_members where group_id = p_id and user_id = p_person and status <> 'out') then return; end if;
+  if exists (select 1 from public.group_members where group_id = p_id and user_id = p_person and at > now() - interval '1 hour') then raise exception 'asked already' using errcode = 'P0001'; end if;
+  if (select count(*) from public.group_members where group_id = p_id and status <> 'out') >= 20 then raise exception 'group full' using errcode = 'P0001'; end if;
+  if (select count(*) from public.group_members m join public.group_chats g on g.id = m.group_id
+      where g.owner_id = me and m.user_id <> me and m.at > now() - interval '1 day') >= 60 then raise exception 'too many invites' using errcode = 'P0001'; end if;
+  insert into public.group_members (group_id, user_id, status) values (p_id, p_person, 'invited')
+  on conflict (group_id, user_id) do update set status = 'invited', muted = false, told = false, at = now(), read_at = now();
+end $$;
+
+create or replace function public.group_answer(p_id uuid, p_yes boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-group:' || me::text));
+  if not exists (select 1 from public.group_members where group_id = p_id and user_id = me and status <> 'out') then raise exception 'not found' using errcode = 'P0002'; end if;
+  if p_yes is true then
+    if (select count(*) from public.group_members where user_id = me and status = 'joined') >= 50 then raise exception 'too many groups' using errcode = 'P0001'; end if;
+    update public.group_members set status = 'joined', at = now(), read_at = now() where group_id = p_id and user_id = me and status = 'invited';
+  else
+    update public.group_members set status = 'out', at = now() where group_id = p_id and user_id = me and status = 'invited';
+  end if;
+end $$;
+
+-- The owner takes someone out; anyone else can only take themselves out. (The owner deletes the group instead.)
+create or replace function public.group_remove(p_id uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); boss uuid;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select owner_id into boss from public.group_chats where id = p_id;
+  if boss is null or p_person is null or p_person = boss or not (me = boss or p_person = me) then raise exception 'not allowed' using errcode = '42501'; end if;
+  update public.group_members set status = 'out', at = now() where group_id = p_id and user_id = p_person and status <> 'out';
+end $$;
+
+create or replace function public.group_mute(p_id uuid, p_muted boolean)
+returns void language sql security definer set search_path = '' as $$
+  update public.group_members set muted = coalesce(p_muted, false) where group_id = p_id and user_id = auth.uid() and status = 'joined';
+$$;
+create or replace function public.group_read(p_id uuid)
+returns void language sql security definer set search_path = '' as $$
+  update public.group_members set read_at = now() where group_id = p_id and user_id = auth.uid() and status = 'joined';
+$$;
+
+create or replace function public.my_groups()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(z.j order by z.created_at), '[]'::jsonb) from (
+    select g.created_at, case when m.status = 'invited' then
+      jsonb_build_object('id', g.id, 'name', g.name, 'icon', g.icon, 'status', 'invited', 'owner', jsonb_build_object('id', g.owner_id, 'name', o.display_name))
+    else
+      jsonb_build_object('id', g.id, 'name', g.name, 'icon', g.icon, 'status', 'joined', 'muted', m.muted, 'mine', g.owner_id = auth.uid(), 'since', m.at, 'read_at', m.read_at,
+        'owner', jsonb_build_object('id', g.owner_id, 'name', o.display_name),
+        'people', (select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.display_name, 'status', q.status) order by (p.id = g.owner_id) desc, p.display_name)
+                   from public.group_members q join public.profiles p on p.id = q.user_id where q.group_id = g.id and q.status <> 'out'))
+    end as j
+    from public.group_members m join public.group_chats g on g.id = m.group_id join public.profiles o on o.id = g.owner_id
+    where m.user_id = auth.uid() and (m.status = 'joined' or m.status = 'invited' and not public.is_blocked(auth.uid(), g.owner_id))
+    limit 80
+  ) z;
+$$;
+
+-- Blocking someone takes each out of the other's groups.
+create or replace function public.groups_after_block()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  update public.group_members m set status = 'out', at = now() from public.group_chats g
+  where g.id = m.group_id and m.status <> 'out' and ((g.owner_id = new.blocker_id and m.user_id = new.blocked_id) or (g.owner_id = new.blocked_id and m.user_id = new.blocker_id));
+  return new;
+end $$;
+revoke all on function public.groups_after_block() from public, anon, authenticated;
+drop trigger if exists blocks_leave_groups on public.blocks;
+create trigger blocks_leave_groups after insert on public.blocks for each row execute function public.groups_after_block();
+
+revoke all on function public.group_create(uuid, text, text) from public, anon;
+revoke all on function public.group_rename(uuid, text, text) from public, anon;
+revoke all on function public.group_delete(uuid) from public, anon;
+revoke all on function public.group_invite(uuid, uuid) from public, anon;
+revoke all on function public.group_answer(uuid, boolean) from public, anon;
+revoke all on function public.group_remove(uuid, uuid) from public, anon;
+revoke all on function public.group_mute(uuid, boolean) from public, anon;
+revoke all on function public.group_read(uuid) from public, anon;
+revoke all on function public.my_groups() from public, anon;
+grant execute on function public.group_create(uuid, text, text) to authenticated;
+grant execute on function public.group_rename(uuid, text, text) to authenticated;
+grant execute on function public.group_delete(uuid) to authenticated;
+grant execute on function public.group_invite(uuid, uuid) to authenticated;
+grant execute on function public.group_answer(uuid, boolean) to authenticated;
+grant execute on function public.group_remove(uuid, uuid) to authenticated;
+grant execute on function public.group_mute(uuid, boolean) to authenticated;
+grant execute on function public.group_read(uuid) to authenticated;
+grant execute on function public.my_groups() to authenticated;
+
+-- Chat messages (and group messages) are deleted 7 days after they're sent.
+create or replace function public.purge_expired_messages()
+returns integer language plpgsql security definer set search_path = public as $$
+declare n integer;
+begin
+  delete from public.messages where created_at < now() - interval '7 days';
+  get diagnostics n = row_count;
+  delete from public.group_messages where created_at < now() - interval '7 days';
+  return n;
+end $$;
+revoke all on function public.purge_expired_messages() from public, anon;
+grant execute on function public.purge_expired_messages() to authenticated;
+
+-- Server only: unread messages of the last 10 minutes that haven't been notified yet (a voice note says so).
+create or replace function public.claim_message_pushes(p_sender uuid default null)
+returns table (sender_id uuid, recipient_id uuid, sender_name text, body text, photo boolean, preview boolean)
+language sql security definer set search_path = '' as $$
+  with fresh as (
+    insert into public.message_pushes (message_id)
+    select m.id from public.messages m
+    where m.created_at > now() - interval '10 minutes' and m.read_at is null and (p_sender is null or m.sender_id = p_sender)
+      and public.is_mutual(m.sender_id, m.recipient_id)
+    on conflict do nothing
+    returning message_id
+  )
+  select m.sender_id, m.recipient_id, p.display_name, left(coalesce(m.body, case when m.media_type = 'audio' then '🎤 Voice note' end), 300), m.media_path is not null, coalesce(n.preview, true)
+  from fresh f join public.messages m on m.id = f.message_id join public.profiles p on p.id = m.sender_id
+  left join public.notify_prefs n on n.user_id = m.recipient_id
+  where coalesce(n.chat, true) order by m.created_at;
+$$;
+revoke all on function public.claim_message_pushes(uuid) from public, anon, authenticated;
+grant execute on function public.claim_message_pushes(uuid) to service_role;
+
+-- Server only: the same for groups, one row per person and message; and invitations nobody was told about.
+create or replace function public.claim_group_pushes(p_sender uuid default null)
+returns table (group_id uuid, group_name text, icon text, recipient_id uuid, sender_name text, body text, kind text, preview boolean)
+language sql security definer set search_path = '' as $$
+  with fresh as (
+    insert into public.group_message_pushes (message_id)
+    select m.id from public.group_messages m
+    where m.created_at > now() - interval '10 minutes' and (p_sender is null or m.sender_id = p_sender)
+    on conflict do nothing
+    returning message_id
+  ), asked as (
+    update public.group_members q set told = true where q.status = 'invited' and not q.told and q.at > now() - interval '1 hour' returning q.group_id, q.user_id
+  )
+  select g.id, g.name, g.icon, r.user_id, p.display_name, left(coalesce(m.body, case when m.media_type = 'audio' then '🎤 Voice note' else '📷 Photo' end), 300), 'message', coalesce(n.preview, true)
+  from fresh f join public.group_messages m on m.id = f.message_id join public.group_chats g on g.id = m.group_id join public.profiles p on p.id = m.sender_id
+  join public.group_members r on r.group_id = m.group_id and r.user_id <> m.sender_id and r.status = 'joined' and not r.muted and r.at <= m.created_at and r.read_at < m.created_at
+  left join public.notify_prefs n on n.user_id = r.user_id
+  where coalesce(n.chat, true) and not public.is_blocked(r.user_id, m.sender_id)
+  union all
+  select g.id, g.name, g.icon, a.user_id, p.display_name, null, 'invite', coalesce(n.preview, true)
+  from asked a join public.group_chats g on g.id = a.group_id join public.profiles p on p.id = g.owner_id left join public.notify_prefs n on n.user_id = a.user_id
+  where coalesce(n.chat, true) and not public.is_blocked(a.user_id, g.owner_id);
+$$;
+revoke all on function public.claim_group_pushes(uuid) from public, anon, authenticated;
+grant execute on function public.claim_group_pushes(uuid) to service_role;
+
+-- Reporting someone: also from a group you are both in. Their messages there are copied too.
+create or replace function public.report_user(p_id uuid, p_reason text, p_details text, p_include boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); chat jsonb := '[]'::jsonb;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_id is null or p_id = me then raise exception 'no such person' using errcode = '22023'; end if;
+  -- only someone you have actually dealt with: a follow, a chat, a group, or someone you blocked
+  if not exists (select 1 from public.follows where (follower_id = me and followee_id = p_id) or (follower_id = p_id and followee_id = me))
+     and not exists (select 1 from public.messages where (sender_id = me and recipient_id = p_id) or (sender_id = p_id and recipient_id = me))
+     and not exists (select 1 from public.group_members x join public.group_members y on y.group_id = x.group_id where x.user_id = me and y.user_id = p_id and x.status = 'joined' and y.status <> 'invited')
+     and not exists (select 1 from public.blocks where blocker_id = me and blocked_id = p_id) then
+    raise exception 'no such person' using errcode = '22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-report:' || me::text));
+  if exists (select 1 from public.reports where reporter_id = me and reported_id = p_id and created_at > now() - interval '1 day') then
+    return jsonb_build_object('ok', false, 'error', 'already');
+  end if;
+  if (select count(*) from public.reports where reporter_id = me and created_at > now() - interval '1 day') >= 10 then
+    return jsonb_build_object('ok', false, 'error', 'too_many');
+  end if;
+  if p_include then
+    select coalesce(jsonb_agg(jsonb_build_object('from', case when m.sender_id = me then 'reporter' else 'reported' end,
+             'at', m.created_at, 'text', m.body, 'photo', m.media_path) order by m.created_at), '[]'::jsonb) into chat
+      from (select * from (
+              select x.sender_id, x.created_at, coalesce(x.body, case when x.media_type = 'audio' then '🎤 Voice note' end) as body, x.media_path
+              from public.messages x where (x.sender_id = me and x.recipient_id = p_id) or (x.sender_id = p_id and x.recipient_id = me)
+              union all
+              select y.sender_id, y.created_at, coalesce(y.body, case when y.media_type = 'audio' then '🎤 Voice note' end), y.media_path
+              from public.group_messages y where y.sender_id = p_id and y.created_at >= public.group_since(y.group_id)) both_
+            order by created_at desc limit 30) m;
+  end if;
+  insert into public.reports (reporter_id, reported_id, reason, details, messages)
+  values (me, p_id, p_reason, left(btrim(coalesce(p_details, '')), 500), chat);
+  return jsonb_build_object('ok', true);
+end $$;
+revoke all on function public.report_user(uuid, text, text, boolean) from public, anon;
+grant execute on function public.report_user(uuid, text, text, boolean) to authenticated;
+
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'group_messages') then
+    alter publication supabase_realtime add table public.group_messages;
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- EVENING CHECK-IN — one notification in the evening: what is left, and a reminder to add the day's spending.
+-- ---------------------------------------------------------------------
+alter table public.summary_prefs add column if not exists evening boolean not null default false;
+alter table public.summary_prefs add column if not exists evening_at time not null default '20:30';
+alter table public.summary_prefs add column if not exists evening_sent date;
+
+create or replace function public.evening_save(p_enabled boolean, p_at text, p_tz text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare t time; l timestamp;
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  if coalesce(p_at, '') !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then raise exception 'invalid time' using errcode = '22023'; end if;
+  if not exists (select 1 from pg_catalog.pg_timezone_names z where z.name = p_tz) then raise exception 'invalid time zone' using errcode = '22023'; end if;
+  t := p_at::time; l := now() at time zone p_tz;
+  insert into public.summary_prefs as s (user_id, evening, evening_at, tz, evening_sent, updated_at)
+  values (auth.uid(), coalesce(p_enabled, false), t, p_tz, case when l::time >= t then l::date end, now())
+  on conflict (user_id) do update set evening = excluded.evening, evening_at = excluded.evening_at, tz = excluded.tz, updated_at = now(),
+    evening_sent = case when s.evening and s.evening_at = excluded.evening_at and excluded.evening then s.evening_sent else coalesce(excluded.evening_sent, s.evening_sent) end;
+end $$;
+revoke all on function public.evening_save(boolean, text, text) from public, anon;
+grant execute on function public.evening_save(boolean, text, text) to authenticated;
+
+-- Server only: marks every check-in that is due now (up to 2 hours late) as sent, and returns what it should say. Never amounts.
+create or replace function public.claim_evening_checkins()
+returns table (user_id uuid, tasks_left integer, tasks_done integer, spent integer, first_items text[])
+language sql security definer set search_path = '' as $$
+  with local as (
+    select p.user_id, p.tz, p.evening_at, (now() at time zone p.tz) as l from public.summary_prefs p where p.evening
+  ), due as (
+    update public.summary_prefs p set evening_sent = x.l::date from local x
+      where p.user_id = x.user_id and p.evening_sent is distinct from x.l::date
+        and x.l >= x.l::date + x.evening_at and x.l < x.l::date + x.evening_at + interval '2 hours'
+      returning p.user_id, p.tz, x.l::date as d
+  ), open_tasks as (
+    select due.user_id, t.text, t.priority, t.created_at from due join public.tasks t on t.user_id = due.user_id and not t.deleted
+      where (t.daily and (t.weekdays is null or (t.weekdays >> extract(dow from due.d)::int) & 1 = 1)
+                     and (t.done_at is null or (t.done_at at time zone due.tz)::date <> due.d))
+         or (not t.daily and t.day = due.d and t.done_at is null)
+  )
+  select due.user_id,
+    (select count(*)::int from open_tasks o where o.user_id = due.user_id),
+    coalesce((select c.count from public.completion_log c where c.user_id = due.user_id and c.day = due.d), 0),
+    (select count(*)::int from public.expenses e where e.user_id = due.user_id and not e.deleted and e.spent_on = due.d),
+    (select array_agg(z.text) from (select o.text from open_tasks o where o.user_id = due.user_id order by o.priority desc, o.created_at limit 3) z)
+  from due;
+$$;
+revoke all on function public.claim_evening_checkins() from public, anon, authenticated;
+grant execute on function public.claim_evening_checkins() to service_role;
+
+-- ---------------------------------------------------------------------
+-- HUSTL AI ANSWERS — "Report this answer": only the person who runs Hustl reads them.
+-- ---------------------------------------------------------------------
+create table if not exists public.ai_reports (
+  id         uuid primary key default gen_random_uuid(),
+  user_id    uuid not null references public.profiles (id) on delete cascade,
+  question   text not null default '' check (char_length(question) <= 2000),
+  answer     text not null check (char_length(answer) between 1 and 4000),
+  reason     text not null check (reason in ('harmful', 'wrong', 'offensive', 'other')),
+  status     text not null default 'new',
+  created_at timestamptz not null default now()
+);
+create index if not exists ai_reports_user_idx on public.ai_reports (user_id, created_at desc);
+alter table public.ai_reports enable row level security;
+revoke all on public.ai_reports from public, anon, authenticated;
+create or replace function public.ai_report(p_question text, p_answer text, p_reason text)
+returns boolean language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-ai-report:' || auth.uid()::text));
+  if (select count(*) from public.ai_reports where user_id = auth.uid() and created_at > now() - interval '1 day') >= 20 then return false; end if;
+  insert into public.ai_reports (user_id, question, answer, reason) values (auth.uid(), left(coalesce(p_question, ''), 2000), left(coalesce(p_answer, ''), 4000), p_reason);
+  return true;
+end $$;
+create or replace function public.admin_ai_reports()
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.am_i_admin() then raise exception 'not allowed' using errcode = '42501'; end if;
+  return coalesce((select jsonb_agg(x.j) from (select jsonb_build_object('id', r.id, 'at', r.created_at, 'reason', r.reason, 'question', r.question, 'answer', r.answer) as j
+    from public.ai_reports r where r.status = 'new' order by r.created_at desc limit 100) x), '[]'::jsonb);
+end $$;
+create or replace function public.admin_ai_report_done(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.am_i_admin() then raise exception 'not allowed' using errcode = '42501'; end if;
+  update public.ai_reports set status = 'done' where id = p_id;
+end $$;
+revoke all on function public.ai_report(text, text, text) from public, anon;
+revoke all on function public.admin_ai_reports() from public, anon;
+revoke all on function public.admin_ai_report_done(uuid) from public, anon;
+grant execute on function public.ai_report(text, text, text) to authenticated;
+grant execute on function public.admin_ai_reports() to authenticated;
+grant execute on function public.admin_ai_report_done(uuid) to authenticated;
+
 notify pgrst, 'reload schema';

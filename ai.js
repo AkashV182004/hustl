@@ -34,6 +34,7 @@
     lensFlip: $('#lensFlip'), lensLive: $('#lensLive'), lensAfter: $('#lensAfter'), lensGallery: $('#lensGallery'), lensSnap: $('#lensSnap'),
     age: $('#aiAge'), ageForm: $('#aiAgeForm'), ageMonth: $('#aiAgeMonth'), ageYear: $('#aiAgeYear'), ageMsg: $('#aiAgeMsg'), ageNo: $('#aiAgeNo'),
     chats: $('#aiChats'), chatDlg: $('#aiChatDlg'), chatForm: $('#aiChatForm'), chatTitle: $('#aiChatTitle'), chatName: $('#aiChatName'), chatIcons: $('#aiChatIcons'), chatMsg: $('#aiChatMsg'), chatDelete: $('#aiChatDelete'), chatCancel: $('#aiChatCancel'),
+    flagDlg: $('#aiFlagDlg'), flagForm: $('#aiFlagForm'), flagText: $('#aiFlagText'), flagMsg: $('#aiFlagMsg'), flagCancel: $('#aiFlagCancel'),
     sharePanel: $('#aiSharePanel'), share: $('#aiShareMoney'),
     lensRetake: $('#lensRetake'), lensAsk: $('#lensAsk'), lensSearch: $('#lensSearch'),
   };
@@ -154,7 +155,8 @@
     const reminders = H.state.alarms.filter(a => !a.deleted && (!a.done_at || Date.parse(a.done_at) > dayAgo))
       .map(a => ({ id: a.id, text: a.text, due_at: localISO(new Date(a.due_at)), done: !!a.done_at, ...(a.repeat ? { repeats: H.repeatText(a) } : {}) }));
     const plan = window.HustlPlanner ? window.HustlPlanner.context() : [];
-    return { now: localISO(), ...(current === 'main' ? {} : { chat: chat().name }), ...(plan.length ? { plan } : {}), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders, money: shareMoney ? moneyContext() : null, money_shared: shareMoney };
+    const L = window.HustlLang;
+    return { now: localISO(), ...(L && L.lang !== 'en' ? { language: L.name } : {}), ...(current === 'main' ? {} : { chat: chat().name }), ...(plan.length ? { plan } : {}), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders, money: shareMoney ? moneyContext() : null, money_shared: shareMoney };
   }
   // Totals for this month and the two before, the budget, repeats and the latest entries.
   function moneyContext() {
@@ -463,6 +465,12 @@
       if (m.role === 'user') p.textContent = m.text; else richText(p, m.text);
       li.appendChild(p);
     }
+    if (m.role === 'model' && !m.error && m.text) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'ai-flag'; b.textContent = '⚑'; b.title = 'Report this answer'; b.setAttribute('aria-label', 'Report this answer');
+      b.addEventListener('click', () => openFlag(m));
+      li.appendChild(b);
+    }
     for (const c of m.cards || []) {
       const card = document.createElement('div');
       card.className = 'ai-card' + (c.ok ? '' : ' fail') + (c.ok && c.search ? ' search' : '');
@@ -490,6 +498,27 @@
       li.appendChild(card);
     }
     return li;
+  }
+  let flagged = null;   // the answer being reported
+  function openFlag(m) {
+    if (!navigator.onLine) return H.toast('You’re offline. Reconnect and try again.');
+    flagged = m; els.flagMsg.textContent = ''; els.flagForm.reset();
+    els.flagText.textContent = m.text.slice(0, 200) + (m.text.length > 200 ? '…' : '');
+    els.flagDlg.showModal();
+  }
+  async function sendFlag() {
+    const reason = els.flagForm.elements.aiReason.value, m = flagged, i = m ? log.indexOf(m) : -1;
+    if (!reason) { els.flagMsg.textContent = 'Choose what’s wrong.'; return; }
+    if (!m) return;
+    const q = log.slice(0, Math.max(0, i)).reverse().find(x => x.role === 'user'), btn = els.flagForm.querySelector('[type="submit"]');
+    btn.disabled = true;
+    try {
+      const { data, error } = await window.HustlSync.client.rpc('ai_report', { p_question: q ? q.text : '', p_answer: m.text.slice(0, 4000), p_reason: reason });
+      if (error) { els.flagMsg.textContent = 'That didn’t work. Please try again.'; return; }
+      els.flagDlg.close();
+      H.toast(data === false ? 'You’ve sent the most reports allowed for today.' : 'Report sent. Thank you.');
+    } catch { els.flagMsg.textContent = 'Couldn’t reach the server. Please try again.'; }
+    finally { btn.disabled = false; }
   }
   function render(opts = {}) {
     const signedIn = !!session;
@@ -589,6 +618,8 @@
     els.chatForm.addEventListener('submit', e => { e.preventDefault(); saveChatDlg(); });
     els.chatCancel.addEventListener('click', () => els.chatDlg.close());
     els.chatDelete.addEventListener('click', deleteChat);
+    els.flagForm.addEventListener('submit', e => { e.preventDefault(); sendFlag(); });
+    els.flagCancel.addEventListener('click', () => els.flagDlg.close());
     // Phones offer "Take photo" or the gallery here; computers open a file picker.
     els.camera.setAttribute('aria-haspopup', 'menu');
     els.camera.addEventListener('click', e => {

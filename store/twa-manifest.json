@@ -1,0 +1,22 @@
+{
+  "packageId": "io.github.akashv182004.hustl",
+  "host": "akashv182004.github.io",
+  "name": "Hustl",
+  "launcherName": "Hustl",
+  "display": "standalone",
+  "orientation": "portrait",
+  "themeColor": "#3a2414",
+  "navigationColor": "#2c1c12",
+  "backgroundColor": "#2c1c12",
+  "enableNotifications": true,
+  "startUrl": "/hustl/",
+  "iconUrl": "https://akashv182004.github.io/hustl/icons/icon-512.png",
+  "maskableIconUrl": "https://akashv182004.github.io/hustl/icons/maskable-512.png",
+  "webManifestUrl": "https://akashv182004.github.io/hustl/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "appVersionName": "2.22.0",
+  "appVersionCode": 1,
+  "minSdkVersion": 23,
+  "targetSdkVersion": 36,
+  "shortcuts": []
+}

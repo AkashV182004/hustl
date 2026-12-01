@@ -1,7 +1,7 @@
 {
   "name": "Hustl",
   "short_name": "Hustl",
-  "description": "Hustl — your daily track: tasks, top priorities, reminders with alarms, a vinyl streak, and chat with friends.",
+  "description": "Tasks, reminders with alarms, a streak, spending, an AI helper, and chats, groups and lists with friends.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
@@ -69,6 +69,52 @@
           "sizes": "192x192"
         }
       ]
+    }
+  ],
+  "lang": "en",
+  "dir": "ltr",
+  "screenshots": [
+    {
+      "src": "store/phone-1.png",
+      "sizes": "1080x2400",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Your tasks and top priorities"
+    },
+    {
+      "src": "store/phone-2.png",
+      "sizes": "1080x2400",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "A timed plan for the day"
+    },
+    {
+      "src": "store/phone-3.png",
+      "sizes": "1080x2400",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Hustl AI helps you plan"
+    },
+    {
+      "src": "store/phone-4.png",
+      "sizes": "1080x2400",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Spending and budget"
+    },
+    {
+      "src": "store/phone-5.png",
+      "sizes": "1080x2400",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Monthly report"
+    },
+    {
+      "src": "store/phone-6.png",
+      "sizes": "1080x2400",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Group chats with friends"
     }
   ]
 }

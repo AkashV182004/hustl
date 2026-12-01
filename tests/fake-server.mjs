@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -125,7 +125,7 @@ export function createFakeServer() {
       if (p.fn === 'summary_save' && !api.oldSchema) {
         const { p_enabled, p_at, p_tz } = p.args;
         if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p_at)) return { error: { message: 'invalid time' } };
-        db.summary.set(uid, { user_id: uid, enabled: p_enabled, send_at: p_at + ':00', tz: p_tz });
+        db.summary.set(uid, { ...(db.summary.get(uid) || {}), user_id: uid, enabled: p_enabled, send_at: p_at + ':00', tz: p_tz });
         return { data: null };
       }
       if (!api.noMoney3 && p.fn.startsWith('split_') || p.fn === 'my_splits' && !api.noMoney3) {   // rules checked for real in tests/sql.mjs
@@ -189,6 +189,34 @@ export function createFakeServer() {
           return { data: null };
         }
       }
+      if (!api.no222 && (p.fn.startsWith('group_') || p.fn === 'my_groups')) {   // rules checked for real in tests/sql.mjs
+        const a = p.args, name = id => db.profiles.get(id).display_name, g = db.groups.find(x => x.id === a.p_id), me = g && g.members.find(m => m.id === uid && m.status !== 'out'), no = m => ({ error: { code: 'P0001', message: m } });
+        if (p.fn === 'my_groups') return { data: db.groups.map(x => ({ x, m: x.members.find(m => m.id === uid && m.status !== 'out') })).filter(({ x, m }) => m && !(m.status === 'invited' && isBlocked(uid, x.owner))).map(({ x, m }) => (m.status === 'invited'
+          ? { id: x.id, name: x.name, icon: x.icon, status: 'invited', owner: { id: x.owner, name: name(x.owner) } }
+          : { id: x.id, name: x.name, icon: x.icon, status: 'joined', muted: m.muted, mine: x.owner === uid, since: pg(m.at), read_at: pg(m.read_at), owner: { id: x.owner, name: name(x.owner) }, people: x.members.filter(q => q.status !== 'out').map(q => ({ id: q.id, name: name(q.id), status: q.status })) })) };
+        const fresh = () => ({ muted: false, at: tick(), read_at: tick() });
+        if (p.fn === 'group_create') { if (!g) db.groups.push({ id: a.p_id, owner: uid, name: a.p_name, icon: a.p_icon, members: [{ id: uid, status: 'joined', ...fresh() }] }); return { data: null }; }
+        if (!g || !me) return no('not found');
+        if (p.fn === 'group_rename') { if (g.owner !== uid) return no('not found'); g.name = a.p_name; g.icon = a.p_icon; return { data: null }; }
+        if (p.fn === 'group_delete') { if (g.owner === uid) { db.groups = db.groups.filter(x => x !== g); db.group_messages = db.group_messages.filter(m => m.group_id !== g.id); } return { data: null }; }
+        if (p.fn === 'group_invite') {
+          if (g.owner !== uid) return no('not found');
+          if (!mutual(uid, a.p_person)) return no('not a friend');
+          const q = g.members.find(m => m.id === a.p_person);
+          if (q && q.status !== 'out') return { data: null };
+          if (q && Date.now() - Date.parse(q.at) < 3600e3) return no('asked already');
+          if (q) Object.assign(q, { status: 'invited', ...fresh() }); else g.members.push({ id: a.p_person, status: 'invited', ...fresh() });
+          return { data: null };
+        }
+        if (p.fn === 'group_answer') { Object.assign(me, { status: a.p_yes ? 'joined' : 'out' }, fresh()); return { data: null }; }
+        if (p.fn === 'group_remove') { const q = g.members.find(m => m.id === a.p_person); if (!q || a.p_person === g.owner || !(g.owner === uid || a.p_person === uid)) return no('not allowed'); Object.assign(q, { status: 'out', at: tick() }); return { data: null }; }
+        if (p.fn === 'group_mute') { me.muted = !!a.p_muted; return { data: null }; }
+        if (p.fn === 'group_read') { me.read_at = tick(); return { data: null }; }
+      }
+      if (!api.no222 && p.fn === 'evening_save') { const r = db.summary.get(uid) || { user_id: uid, enabled: false, send_at: '08:00:00', tz: p.args.p_tz }; db.summary.set(uid, { ...r, tz: p.args.p_tz, evening: p.args.p_enabled, evening_at: p.args.p_at + ':00' }); return { data: null }; }
+      if (!api.no222 && p.fn === 'ai_report') { db.ai_reports.push({ id: randomUUID(), uid, ...p.args }); return { data: true }; }
+      if (!api.no222 && p.fn === 'admin_ai_reports') return db.admins.has(uid) ? { data: db.ai_reports.map(r => ({ id: r.id, at: new Date().toISOString(), reason: r.p_reason, question: r.p_question, answer: r.p_answer })) } : { error: { message: 'not allowed' } };
+      if (!api.no222 && p.fn === 'admin_ai_report_done') { db.ai_reports = db.ai_reports.filter(r => r.id !== p.args.p_id); return { data: null }; }
       if (!api.no221 && p.fn === 'streak_save') { db.streak_share.set(uid, { share: !!p.args.p_on, tz: p.args.p_tz }); return { data: null }; }
       if (!api.no221 && p.fn === 'streak_board') {
         const on = id => !!(db.streak_share.get(id) || {}).share;
@@ -214,15 +242,17 @@ export function createFakeServer() {
     if (op === 'storage') {
       const [a, b] = String(p.path || '').split('/');
       if (p.action === 'upload') {
-        if (a !== uid || !mutual(a, b)) return { error: { statusCode: '403', message: 'new row violates row-level security policy' } };
+        const grp = /^g-/.test(b || '') && db.groups.find(g => 'g-' + g.id === b && g.members.some(m => m.id === uid && m.status === 'joined'));
+        if (a !== uid || !(mutual(a, b) || grp)) return { error: { statusCode: '403', message: 'new row violates row-level security policy' } };
         if (db.files.has(p.path)) return { error: { statusCode: '409', message: 'The resource already exists' } };
-        if (!/^image\/(jpeg|png|webp|gif)$/.test(p.contentType)) return { error: { statusCode: '415', message: 'mime type not supported' } };
+        if (!/^(image\/(jpeg|png|webp|gif)|audio\/(webm|mp4|ogg))$/.test(p.contentType) || (api.no222 && /^audio/.test(p.contentType))) return { error: { statusCode: '415', message: 'mime type not supported' } };
         db.files.set(p.path, { data: p.data, contentType: p.contentType, created_at: tick() });
         return { data: { path: p.path } };
       }
       if (p.action === 'sign') {
         const f = db.files.get(p.path);
-        const ok = f && (uid === a || uid === b) && mutual(a, b) && Date.parse(f.created_at) > Date.now() - WEEK;
+        const grp = /^g-/.test(b || '') && db.groups.find(g => 'g-' + g.id === b && g.members.some(m => m.id === uid && m.status === 'joined' && m.at <= f?.created_at));
+        const ok = f && (((uid === a || uid === b) && mutual(a, b)) || (grp && !isBlocked(uid, a))) && Date.parse(f.created_at) > Date.now() - WEEK;
         if (!ok) return { error: { statusCode: '400', message: 'Object not found' } };
         return { data: { signedUrl: `data:${f.contentType};base64,${f.data}` } };
       }
@@ -309,6 +339,25 @@ export function createFakeServer() {
         return { data: null };
       }
     }
+    if (table === 'group_messages') {
+      if (api.no222) return { error: { code: 'PGRST205', message: "Could not find the table 'public.group_messages' in the schema cache" } };
+      const mine = g => { const x = db.groups.find(y => y.id === g); return x && x.members.find(m => m.id === uid && m.status === 'joined'); };
+      const out = m => ({ ...m, created_at: pg(m.created_at) });
+      if (p.op === 'select') {
+        const rows = db.group_messages.filter(m => { const q = mine(m.group_id); return q && m.created_at >= q.at && !isBlocked(uid, m.sender_id) && match(m, filters); }).sort((a, b) => a.created_at.localeCompare(b.created_at));
+        if (p.order && p.order.ascending === false) rows.reverse();
+        return { data: rows.slice(0, p.limit || 1000).map(out) };
+      }
+      if (p.op === 'insert') {
+        const r = p.row;
+        if (r.sender_id !== uid || !mine(r.group_id) || (r.media_path && !r.media_path.startsWith(`${uid}/g-${r.group_id}/`))) return rls;
+        if (db.group_messages.some(m => m.id === r.id)) return { error: { code: '23505', message: 'duplicate key' } };
+        const m = { id: r.id, group_id: r.group_id, sender_id: uid, body: r.body ?? null, media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick() };
+        db.group_messages.push(m);
+        emit('group_messages', 'INSERT', out(m));
+        return { data: null };
+      }
+    }
     if (table === 'day_plans') {
       if (api.oldSchema || api.no221) return { error: { code: 'PGRST205', message: "Could not find the table 'public.day_plans' in the schema cache" } };
       if (p.op === 'select') return { data: changed(table, [...db.day_plans.values()].filter(r => r.user_id === uid), p).map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
@@ -363,6 +412,7 @@ export function createFakeServer() {
     }
     if (table === 'summary_prefs') {
       if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.summary_prefs' in the schema cache" } };
+      if (api.no222 && /evening/.test(p.columns || '')) return { error: { code: '42703', message: 'column summary_prefs.evening does not exist' } };
       if (p.op === 'select') return { data: [...db.summary.values()].filter(r => r.user_id === uid).map(({ user_id, ...r }) => r) };
     }
     if (table === 'money_budget') {

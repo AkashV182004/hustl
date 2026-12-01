@@ -740,8 +740,81 @@ ok(!!(await fn(null, 'streak_board()')).error && !!(await as(PA, 'select * from 
 await db.exec(`delete from auth.users where id in ('${PA}', '${PB}', '${PC}', '${PD}')`);
 ok((await db.query(`select (select count(*) from public.day_plans) + (select count(*) from public.shared_lists) + (select count(*) from public.shared_list_members) + (select count(*) from public.shared_list_items) + (select count(*) from public.shared_list_events) + (select count(*) from public.streak_share) as n`)).rows.every(x => Number(x.n) === 0), 'deleting an account takes its plans, lists and place on the board with it');
 }
+{
+console.log('\n▶ voice notes and group chats');
+const GA = 'f1111111-1111-4111-8111-111111111111', GB = 'f2222222-2222-4222-8222-222222222222', GC = 'f3333333-3333-4333-8333-333333333333', GD = 'f4444444-4444-4444-8444-444444444444';
+await db.exec([['ga', GA], ['gb', GB], ['gc', GC], ['gd', GD]].map(([n, id]) => `insert into auth.users (id, email, raw_user_meta_data) values ('${id}', '${n}@x.test', '{"username":"${n}"}');`).join(''));
+for (const [n, id] of [['ga', GA], ['gb', GB], ['gc', GC], ['gd', GD]]) { await as(id, 'select public.ensure_profile()'); await db.exec(`update public.profiles set display_name = '${n}' where id = '${id}'`); }
+await db.exec(`insert into public.follows (follower_id, followee_id) values ('${GA}','${GB}'),('${GB}','${GA}'),('${GA}','${GC}'),('${GC}','${GA}'),('${GA}','${GD}')`);
+const fn = (who, call) => as(who, `select public.${call} as r`), groups = async who => (await fn(who, 'my_groups()')).rows[0].r;
+ok(!(await as(GA, `insert into public.messages (sender_id, recipient_id, media_path, media_type) values ('${GA}', '${GB}', '${GA}/${GB}/x_5.webm', 'audio')`)).error, 'a voice note can be sent to a friend');
+ok(!!(await as(GA, `insert into public.messages (sender_id, recipient_id, media_path, media_type) values ('${GA}', '${GB}', '${GA}/${GB}/x.exe', 'program')`)).error, 'but not just anything');
+const cl = (await db.query('select * from public.claim_message_pushes(null)')).rows.filter(r => r.sender_id === GA);
+ok(cl.length === 1 && cl[0].body === '🎤 Voice note', 'its notification says so');
+const G1 = 'fa111111-1111-4111-8111-111111111111', M = n => `fb${n}11111-1111-4111-8111-111111111111`;
+await fn(GA, `group_create('${G1}', ' Week  end ', '✈️')`); await fn(GA, `group_create('${G1}', 'again', '✈️')`);
+ok((await groups(GA))[0].name === 'Week end' && !!(await fn(GB, `group_create('${G1}', 'Mine', 'x')`)).error, 'made once; nobody can take it over');
+ok(!!(await fn(GA, `group_invite('${G1}', '${GD}')`)).error && !!(await fn(GB, `group_invite('${G1}', '${GC}')`)).error, 'only the owner invites, and only friends who follow back');
+await fn(GA, `group_invite('${G1}', '${GB}')`); await fn(GA, `group_invite('${G1}', '${GC}')`);
+const iv = (await groups(GB))[0]; ok(iv.status === 'invited' && !('people' in iv), 'an invitation shows only the name and who asks');
+const say = (who, id, body, o = {}) => as(who, `insert into public.group_messages (id, group_id, sender_id, body, media_path, media_type) values ('${id}', '${G1}', '${o.as || who}', ${body === null ? 'null' : `'${body}'`}, ${o.path ? `'${o.path}'` : 'null'}, ${o.type ? `'${o.type}'` : 'null'})`);
+const read = async who => (await as(who, 'select body from public.group_messages order by created_at')).rows;
+ok(!(await say(GA, M(0), 'Before')).error && !!(await say(GB, M(1), 'Sneaky')).error && (await read(GB)).length === 0, 'before joining: no reading, no writing');
+await new Promise(r => setTimeout(r, 20));
+await fn(GB, `group_answer('${G1}', true)`);
+ok((await read(GB)).length === 0, 'someone who joins sees nothing from before');
+await say(GA, M(2), 'Hello'); await say(GB, M(3), 'Hi');
+ok((await read(GA)).map(r => r.body).join() === 'Before,Hello,Hi' && (await read(GB)).map(r => r.body).join() === 'Hello,Hi', 'then both read what is written');
+ok((await read(GC)).length === 0 && (await read(GD)).length === 0 && !!(await as(null, 'select * from public.group_messages')).error, 'and nobody else');
+ok(!!(await say(GB, M(4), 'Fake', { as: GA })).error && !!(await as(GB, `update public.group_messages set body = 'x'`)).error && !!(await as(GB, 'delete from public.group_messages')).error, 'nobody can write as someone else, change or delete messages');
+ok(!!(await as(GB, 'select * from public.group_chats')).error && !!(await as(GB, `insert into public.group_members (group_id, user_id, status) values ('${G1}', '${GD}', 'joined')`)).error, 'or let people in another way');
+ok(!(await say(GB, M(5), null, { path: `${GB}/g-${G1}/a_7.webm`, type: 'audio' })).error && !!(await say(GB, M(6), null, { path: `${GA}/g-${G1}/a.jpg`, type: 'image' })).error && !!(await say(GB, M(6), null, { path: `${GB}/${GA}/a.jpg`, type: 'image' })).error, 'files only from your own folder of that group');
+const put = (who, name) => as(who, `insert into storage.objects (bucket_id, name) values ('chat-media', '${name}')`), files = async who => (await as(who, `select name from storage.objects where bucket_id = 'chat-media'`)).rows.map(r => r.name);
+ok(!(await put(GB, `${GB}/g-${G1}/a_7.webm`)).error && !!(await put(GD, `${GD}/g-${G1}/x.jpg`)).error && !!(await put(GC, `${GC}/g-${G1}/x.jpg`)).error && !!(await put(GB, `${GA}/g-${G1}/x.jpg`)).error, 'uploads: only people in the group, only to their own folder');
+ok((await files(GA)).includes(`${GB}/g-${G1}/a_7.webm`) && !(await files(GC)).length && !(await files(GD)).length, 'files: only people in the group see them');
+// a group whose id is someone else's user id must not open the folder of two friends
+await put(GA, `${GA}/${GB}/private.jpg`);
+await fn(GD, `group_create('${GB}', 'Trap', 'x')`);
+ok(!(await files(GD)).some(f => f.includes('private')) && !!(await put(GD, `${GD}/${GB}/x.jpg`)).error, 'a group named after someone’s id doesn’t open private photos');
+await as(GD, `select public.group_delete('${GB}')`);
+const claim = async () => (await db.query('select * from public.claim_group_pushes(null)')).rows;
+let pu = await claim();
+ok(pu.filter(x => x.kind === 'message').length >= 1 && pu.filter(x => x.kind === 'message').every(x => [GA, GB].includes(x.recipient_id)) && pu.filter(x => x.kind === 'invite').map(x => x.recipient_id).join() === GC && pu.some(x => x.recipient_id === GA && x.body === '🎤 Voice note'), 'notifications: the others in the group, and people invited');
+ok((await claim()).length === 0 && !!(await as(GA, 'select * from public.claim_group_pushes(null)')).error, 'once, and only for the server');
+await fn(GB, `group_mute('${G1}', true)`); await say(GA, M(7), 'Quiet'); ok((await claim()).length === 0, 'not to someone who muted it');
+await fn(GB, `group_mute('${G1}', false)`); await say(GA, M(8), 'Seen'); await fn(GB, `group_read('${G1}')`); ok((await claim()).length === 0, 'or who has read it');
+ok(!(await fn(GC, `group_answer('${G1}', true)`)).error, 'a third joins'); await say(GC, M(9), 'From C');
+ok((await fn(GB, `report_user('${GC}', 'spam', '', true)`)).rows[0].r.ok === true, 'someone in your group can be reported, friend or not');
+ok((await db.query(`select messages from public.reports where reported_id = '${GC}'`)).rows[0].messages.map(x => x.text).join() === 'From C', 'with what they wrote there');
+ok(!!(await fn(GD, `report_user('${GC}', 'spam', '', true)`)).error, 'not by strangers');
+await fn(GB, `block_user('${GC}')`); ok(!(await read(GB)).some(r => r.body === 'From C') && (await read(GA)).some(r => r.body === 'From C'), 'blocking hides their messages from you, not from the others');
+ok(!!(await fn(GB, `group_remove('${G1}', '${GC}')`)).error && !!(await fn(GB, `group_rename('${G1}', 'x', 'x')`)).error, 'a member can’t take others out or rename it');
+await fn(GA, `group_remove('${G1}', '${GC}')`); ok((await groups(GC)).length === 0 && (await read(GC)).length === 0 && !!(await say(GC, 'fc111111-1111-4111-8111-111111111111', 'x')).error, 'the owner can');
+await fn(GB, `group_remove('${G1}', '${GB}')`); ok((await groups(GB)).length === 0 && /asked already/.test((await fn(GA, `group_invite('${G1}', '${GB}')`)).error || ''), 'anyone can leave, and isn’t asked again at once');
+let sl; for (let i = 0; i < 41; i++) sl = await say(GA, `fd111111-1111-4111-8111-1111111111${String(10 + i)}`, 'x'); ok(/slow down/.test(sl.error || ''), 'no flooding');
+await db.exec(`update public.group_messages set created_at = now() - interval '8 days' where id = '${M(0)}'`); ok(!(await read(GA)).some(r => r.body === 'Before'), 'messages older than 7 days are hidden'); await db.exec('select public.purge_expired_messages()'); ok((await db.query(`select 1 from public.group_messages where id = '${M(0)}'`)).rows.length === 0, 'and deleted');
+
+console.log('\n▶ evening check-in and reported answers');
+const ev = (who, on, at, tz) => fn(who, `evening_save(${on}, '${at}', '${tz}')`);
+ok(!!(await ev(GA, true, '25:00', 'UTC')).error && !!(await ev(GA, true, '20:00', 'Nope/X')).error && !!(await ev(null, true, '20:00', 'UTC')).error, 'only a real time and place');
+await db.exec(`insert into public.summary_prefs (user_id, enabled, evening, evening_at, tz) values ('${GA}', false, true, ((now() at time zone 'UTC') - interval '10 minutes')::time, 'UTC') on conflict (user_id) do update set evening = true, evening_at = excluded.evening_at`);
+await as(GA, `insert into public.tasks (id, user_id, text, day, created_at, updated_at) values (gen_random_uuid(), '${GA}', 'Left over', (now() at time zone 'UTC')::date, now(), now())`);
+await as(GA, `insert into public.completion_log (user_id, day, count) values ('${GA}', (now() at time zone 'UTC')::date, 4)`);
+const eve = async () => (await db.query('select * from public.claim_evening_checkins()')).rows;
+const mid = (await db.query(`select (now() at time zone 'UTC')::time < '00:10' as m`)).rows[0].m;
+if (!mid) { const e1 = await eve();  ok(e1.length === 1 && e1[0].user_id === GA && e1[0].tasks_left === 1 && e1[0].tasks_done === 4 && e1[0].spent === 0 && e1[0].first_items[0] === 'Left over' && !('amount' in e1[0]), 'what is left, what is done, and whether spending was added (no amounts)'); ok((await eve()).length === 0, 'once a day'); }
+ok(!!(await as(GA, 'select * from public.claim_evening_checkins()')).error, 'only the server asks');
+await as(GA, `select public.summary_save(true, '07:00', 'UTC')`); ok((await as(GA, 'select evening from public.summary_prefs')).rows[0].evening === true, 'the morning summary leaves it alone');
+ok((await fn(GA, `ai_report('q', 'a bad answer', 'harmful')`)).rows[0].r === true && !!(await fn(GA, `ai_report('q', '', 'harmful')`)).error && !!(await fn(GA, `ai_report('q', 'a', 'nonsense')`)).error && !!(await fn(null, `ai_report('q', 'a', 'other')`)).error, 'an answer of Hustl AI can be reported');
+ok(!!(await as(GA, 'select * from public.ai_reports')).error && !!(await fn(GA, 'admin_ai_reports()')).error && !!(await fn(GA, `admin_ai_report_done('${G1}')`)).error, 'nobody but an admin reads them');
+await db.exec(`insert into public.admins values ('${GB}')`); const ar = (await fn(GB, 'admin_ai_reports()')).rows[0].r; ok(ar.length === 1 && ar[0].answer === 'a bad answer' && !('user_id' in ar[0]), 'an admin does, without who it was');
+await fn(GB, `admin_ai_report_done('${ar[0].id}')`); ok((await fn(GB, 'admin_ai_reports()')).rows[0].r.length === 0, 'and marks it done');
+let rl; for (let i = 0; i < 20; i++) rl = await fn(GA, `ai_report('q', 'a', 'other')`); ok(rl.rows[0].r === false, 'at most 20 a day');
+await db.exec(`delete from auth.users where id in ('${GA}', '${GB}', '${GC}', '${GD}')`);
+ok((await db.query('select (select count(*) from public.group_chats) + (select count(*) from public.group_members) + (select count(*) from public.group_messages) + (select count(*) from public.group_message_pushes) + (select count(*) from public.ai_reports) as n')).rows.every(x => Number(x.n) === 0), 'deleting an account takes its groups, messages and reports with it');
+}
 const pub = (await db.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1`)).rows.map(r => r.tablename);
-ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
+ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items', 'group_messages'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);
