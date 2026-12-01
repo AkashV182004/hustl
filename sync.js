@@ -27,7 +27,7 @@
   let debounce = null;
   // Set when the database doesn't have the Daily Track additions yet (supabase-update.sql not run):
   // priorities and notes then stay on this device, and everything else keeps syncing.
-  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false;
+  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
   const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag'];
   const missingCols = new Set();
@@ -236,13 +236,14 @@
         else {
           await pushChanged('expenses', H.state.expenses,
             e => ({ id: e.id, user_id: uid, amount: e.amount, category: e.category, note: e.note, spent_on: e.spent_on, deleted: !!e.deleted, updated_at: e.updated_at }), H.saveExpenses);
-          const { data: bRows, error: bErr } = await sb.from('money_budget').select('monthly,updated_at');
+          let { data: bRows, error: bErr } = await sb.from('money_budget').select(noCats ? 'monthly,updated_at' : 'monthly,updated_at,cats');
+          if (bErr && !noCats && (bErr.code === '42703' || bErr.code === 'PGRST204')) { noCats = true; ({ data: bRows, error: bErr } = await sb.from('money_budget').select('monthly,updated_at')); }
           if (bErr && !missingTable(bErr)) throw bErr;
           if (!bErr) {
             if (bRows[0]) await H.mergeBudget(bRows[0]);
             const b = H.state.budget;
             if (b.updated_at && (!bRows[0] || b.updated_at > iso(bRows[0].updated_at))) {
-              const { error } = await sb.from('money_budget').upsert({ user_id: uid, monthly: b.monthly, updated_at: b.updated_at }, { onConflict: 'user_id' });
+              const { error } = await sb.from('money_budget').upsert({ user_id: uid, monthly: b.monthly, ...(noCats || b.cats === undefined ? {} : { cats: b.cats }), updated_at: b.updated_at }, { onConflict: 'user_id' });
               if (error) throw error;
             }
           }
@@ -251,14 +252,33 @@
 
       // 7) Money, part 2: income and repeats. Entries are up to date first, then anything newly due is added and uploaded.
       if (!noMoney2) {
-        if (!(await pullChanged('incomes', 'id,amount,category,note,spent_on,deleted,updated_at', uid, H.mergeIncomes))
-          || !(await pullChanged('money_repeats', 'id,kind,amount,category,note,every,starts_on,deleted,updated_at', uid, H.mergeRepeats))) { noMoney2 = true; await H.runRepeats(); }
+        const REP = 'id,kind,amount,category,note,every,starts_on,deleted,updated_at';
+        const pullRepeats = async () => {
+          if (!noBills) {   // (a new place-marker: read all repeats once, so bill reminders and one-off bills aren't missed)
+            try { return await pullChanged('money_repeats', REP + ',remind,tz', uid, H.mergeRepeats, 'money_repeats2'); }
+            catch (e) { if (!((e.code === '42703' || e.code === 'PGRST204') && /remind|tz/.test(e.message || ''))) throw e; noBills = true; }
+          }
+          return pullChanged('money_repeats', REP, uid, H.mergeRepeats);
+        };
+        if (!(await pullChanged('incomes', 'id,amount,category,note,spent_on,deleted,updated_at', uid, H.mergeIncomes)) || !(await pullRepeats())) { noMoney2 = true; await H.runRepeats(); }
         else {
           await H.runRepeats();
-          await pushChanged('money_repeats', H.state.repeats, r => ({ id: r.id, user_id: uid, kind: r.kind, amount: r.amount, category: r.category, note: r.note, every: r.every,
-            starts_on: r.starts_on, deleted: !!r.deleted, updated_at: r.updated_at }), H.saveRepeats);
+          // one request never mixes rows with and without the bill columns (missing ones would be emptied)
+          const row = r => ({ id: r.id, user_id: uid, kind: r.kind, amount: r.amount, category: r.category, note: r.note, every: r.every, starts_on: r.starts_on, deleted: !!r.deleted, updated_at: r.updated_at });
+          await pushChanged('money_repeats', H.state.repeats.filter(r => !noBills && r.remind !== undefined), r => ({ ...row(r), remind: r.remind, tz: r.tz || null }), H.saveRepeats);
+          await pushChanged('money_repeats', H.state.repeats.filter(r => r.every !== 'once' && (noBills || r.remind === undefined)), row, H.saveRepeats);
           await pushChanged('incomes', H.state.incomes,
             e => ({ id: e.id, user_id: uid, amount: e.amount, category: e.category, note: e.note, spent_on: e.spent_on, deleted: !!e.deleted, updated_at: e.updated_at }), H.saveIncomes);
+        }
+      }
+
+      // 8) Savings goals, and what was put in or taken out.
+      if (!noGoals) {
+        if (!(await pullChanged('money_goals', 'id,name,target,due_on,deleted,updated_at', uid, H.mergeGoals))
+          || !(await pullChanged('money_goal_moves', 'id,goal_id,amount,moved_on,deleted,updated_at', uid, H.mergeGoalMoves))) noGoals = true;
+        else {
+          await pushChanged('money_goals', H.state.goals, g => ({ id: g.id, user_id: uid, name: g.name, target: g.target, due_on: g.due_on, deleted: !!g.deleted, updated_at: g.updated_at }), H.saveGoals);
+          await pushChanged('money_goal_moves', H.state.goalMoves, m => ({ id: m.id, user_id: uid, goal_id: m.goal_id, amount: m.amount, moved_on: m.moved_on, deleted: !!m.deleted, updated_at: m.updated_at }), H.saveGoalMoves);
         }
       }
 
@@ -347,11 +367,13 @@
     const onExpense = ({ new: r }) => { const e = r && H.state.expenses.find(x => x.id === r.id); if (!e || iso(r.updated_at) !== e.updated_at) schedule(150); };
     const onIncome = ({ new: r }) => { const e = r && H.state.incomes.find(x => x.id === r.id); if (!e || iso(r.updated_at) !== e.updated_at) schedule(150); };
     const onRepeat = ({ new: r }) => { const e = r && H.state.repeats.find(x => x.id === r.id); if (!e || iso(r.updated_at) !== e.updated_at) schedule(150); };
+    const onGoal = ({ new: r }) => { const g = r && H.state.goals.find(x => x.id === r.id); if (!g || iso(r.updated_at) !== g.updated_at) schedule(150); };
+    const onMove = ({ new: r }) => { const m = r && H.state.goalMoves.find(x => x.id === r.id); if (!m || iso(r.updated_at) !== m.updated_at) schedule(150); };
     const onBudget = ({ new: r }) => { if (!r || iso(r.updated_at) !== H.state.budget.updated_at) schedule(150); };
     // One channel per table: if a table isn't set up for live updates yet, Supabase refuses that channel
     // only, and the others keep working (the 60-second refresh covers the rest).
     const caughtUp = status => { if (status === 'SUBSCRIBED' && (!lastSync || Date.now() - Date.parse(lastSync) > 5000)) schedule(150); };
-    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget], ['incomes', onIncome], ['money_repeats', onRepeat]].map(([table, fn]) =>
+    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget], ['incomes', onIncome], ['money_repeats', onRepeat], ['money_goals', onGoal], ['money_goal_moves', onMove]].map(([table, fn]) =>
       sb.channel(`hustl-${table}-${session.user.id}`)
         .on('postgres_changes', { event: '*', schema: 'public', table, filter }, fn)
         .subscribe(caughtUp));

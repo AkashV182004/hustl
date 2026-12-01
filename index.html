@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.19.0">
+  <link rel="stylesheet" href="styles.css?v=2.20.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -464,6 +464,18 @@
           </div>
         </div>
 
+        <div class="segmented wide money-tabs" id="moneyTabs" role="tablist" aria-label="Money">
+          <button class="dial-btn" type="button" role="tab" data-money-tab="spend" aria-selected="true" aria-controls="moneySpend">Spending</button>
+          <button class="dial-btn" type="button" role="tab" data-money-tab="goals" aria-selected="false" aria-controls="moneyGoals">Savings</button>
+          <button class="dial-btn" type="button" role="tab" data-money-tab="split" aria-selected="false" aria-controls="moneySplit">Split<span class="tab-count" id="splitCount" hidden></span></button>
+        </div>
+
+        <div id="moneySpend" role="tabpanel" aria-label="Spending">
+        <div class="panel bills-panel" id="billsPanel" hidden>
+          <h3>Bills coming up</h3>
+          <ul class="money-list" id="billsList"></ul>
+        </div>
+
         <div class="panel money-summary">
           <p class="money-label">Spent in <span id="moneyMonthName"></span></p>
           <p class="money-total" id="moneyTotal">₹0</p>
@@ -500,9 +512,18 @@
             <label class="sr-only" for="moneyRepeat">Repeat</label>
             <select id="moneyRepeat" class="field money-repeat">
               <option value="">No repeat</option>
+              <option value="once">📅 Once, on a later date</option>
               <option value="week">↻ Every week</option>
               <option value="month">↻ Every month</option>
               <option value="year">↻ Every year</option>
+            </select>
+            <label class="sr-only" for="moneyRemind">Remind me about this bill</label>
+            <select id="moneyRemind" class="field money-repeat" hidden>
+              <option value="">No reminder</option>
+              <option value="0">🔔 On the day</option>
+              <option value="1">🔔 1 day before</option>
+              <option value="3">🔔 3 days before</option>
+              <option value="7">🔔 A week before</option>
             </select>
           </div>
           <p class="dlg-msg" id="moneyMsg" role="alert"></p>
@@ -518,18 +539,58 @@
           <ul class="money-breakdown" id="moneyBreakdown"></ul>
         </div>
 
+        <div class="panel" id="comparePanel" hidden>
+          <h3>Compared with <span id="compareWith"></span></h3>
+          <p class="compare-head" id="compareHead"></p>
+          <ul class="compare-list" id="compareList"></ul>
+          <h4 class="compare-sub">Spent each month</h4>
+          <div class="month-bars" id="monthBars"></div>
+          <p class="note">Tap a month to open it.</p>
+        </div>
+
         <div class="panel" id="repeatsPanel" hidden>
-          <h3>Repeating</h3>
+          <h3>Repeating and bills</h3>
           <ul class="money-list" id="repeatsList"></ul>
-          <p class="note">Added by itself on its day. Tap one to change it; ✕ stops it.</p>
+          <p class="note">Added by itself on its day. Tap one to change it or its reminder; ✕ stops it.</p>
         </div>
 
         <div class="panel">
           <h3>Day by day</h3>
           <ol class="money-list" id="moneyList"></ol>
           <p class="note" id="moneyEmpty">Nothing spent in this month yet.</p>
+          <button class="btn ghost small" type="button" id="moneyExport">⬇ Download as a spreadsheet</button>
         </div>
-        <p class="note money-foot">Saved on this phone and synced to your account when you’re signed in. Only you can see it.</p>
+        </div>
+
+        <div id="moneyGoals" role="tabpanel" aria-label="Savings" hidden>
+          <div class="panel money-summary">
+            <p class="money-label">Saved so far</p>
+            <p class="money-total" id="goalsTotal">₹0</p>
+            <button class="btn" type="button" id="goalNew">＋ New goal</button>
+          </div>
+          <ul class="goal-list" id="goalsList"></ul>
+          <p class="note money-foot" id="goalsEmpty">Saving for something? Add a goal, then put money in whenever you can. It only keeps count; your money stays where it is, and it isn’t counted as spending.</p>
+        </div>
+
+        <div id="moneySplit" role="tabpanel" aria-label="Split with friends" hidden>
+          <div class="panel" id="splitOut">
+            <p class="note">Sign in (in Settings) to split bills with friends.</p>
+            <button class="btn" type="button" id="splitSignIn">Go to Settings</button>
+          </div>
+          <div id="splitIn" hidden>
+            <div class="panel money-summary">
+              <div class="money-balance split-balance">
+                <div><span>You’re owed</span><b id="splitOwed">₹0</b></div>
+                <div><span>You owe</span><b id="splitOwe">₹0</b></div>
+              </div>
+              <button class="btn" type="button" id="splitNew">＋ Split a bill</button>
+            </div>
+            <div id="splitPeople"></div>
+            <p class="note money-foot" id="splitEmpty">Paid for everyone? Add the bill and Hustl keeps track of who owes you. It only keeps records; nobody’s money is moved.</p>
+            <p class="note money-foot" id="splitNote" role="status"></p>
+          </div>
+        </div>
+        <p class="note money-foot">Saved on this phone and synced to your account when you’re signed in. Only you can see it; a split is also seen by the friends in it (each sees only their own share).</p>
       </section>
 
       <section id="screen-settings" class="screen settings" aria-label="Settings" hidden>
@@ -622,7 +683,7 @@
           <label class="toggle">
             <input type="checkbox" id="notifyChat">
             <span class="toggle-switch" aria-hidden="true"></span>
-            <span>Tell me about new messages <small>Even when Hustl is closed, on each device where notifications are on.</small></span>
+            <span>Tell me about new messages and splits <small>Even when Hustl is closed, on each device where notifications are on.</small></span>
           </label>
           <label class="toggle" id="notifyPreviewRow">
             <input type="checkbox" id="notifyPreview">
@@ -644,7 +705,7 @@
           <label class="toggle">
             <input type="checkbox" id="aiShareMoney">
             <span class="toggle-switch" aria-hidden="true"></span>
-            <span>Let Hustl AI see my Money <small>So it can answer “how much did I spend?”. Sends your totals, budget, repeats and latest 30 expenses to Google with each message. Adding expenses by chat works either way.</small></span>
+            <span>Let Hustl AI see my Money <small>So it can answer “how much did I spend?”. Sends your totals, budgets, repeats and latest 30 expenses to Google with each message. Adding expenses by chat works either way.</small></span>
           </label>
         </div>
 
@@ -944,12 +1005,23 @@
       <input id="repeatNote" class="field" type="text" maxlength="200" autocomplete="off">
       <label class="field-label" for="repeatEvery">How often</label>
       <select id="repeatEvery" class="field">
+        <option value="once">Just once</option>
         <option value="week">Every week</option>
         <option value="month">Every month</option>
         <option value="year">Every year</option>
       </select>
       <label class="field-label" for="repeatDate">Next one on</label>
       <input id="repeatDate" class="field" type="date">
+      <div id="repeatRemindRow">
+        <label class="field-label" for="repeatRemind">Remind me</label>
+        <select id="repeatRemind" class="field">
+          <option value="">No reminder</option>
+          <option value="0">On the day</option>
+          <option value="1">1 day before</option>
+          <option value="3">3 days before</option>
+          <option value="7">A week before</option>
+        </select>
+      </div>
       <p class="dlg-msg" id="repeatMsg" role="alert"></p>
       <div class="row end">
         <button class="btn ghost" type="button" id="repeatCancel">Cancel</button>
@@ -962,13 +1034,100 @@
   <dialog class="dlg" id="budgetDlg" aria-labelledby="budgetTitle">
     <form id="budgetForm" novalidate>
       <h3 id="budgetTitle">Monthly budget</h3>
-      <p class="note">The most you want to spend each month. You’ll see how much is left, and a warning when you get close. Enter 0 for no budget.</p>
+      <p class="note">The most you want to spend each month, in all and (if you like) in each category. You’ll see how much is left, and a warning when you get close. Leave one empty for no budget.</p>
       <label class="sr-only" for="budgetAmount">Monthly budget in rupees</label>
       <div class="money-amount"><span aria-hidden="true">₹</span><input id="budgetAmount" class="field" type="text" inputmode="decimal" autocomplete="off" maxlength="14" placeholder="0"></div>
+      <h4 class="compare-sub">By category</h4>
+      <div class="cat-budgets" id="budgetCats"></div>
+      <p class="note" id="budgetSum"></p>
       <p class="dlg-msg" id="budgetMsg" role="alert"></p>
       <div class="row end">
         <button class="btn ghost" type="button" id="budgetCancel">Cancel</button>
         <button class="btn" type="submit" id="budgetSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Money: a spreadsheet -->
+  <dialog class="dlg" id="exportDlg" aria-labelledby="exportTitle">
+    <form id="exportForm" novalidate>
+      <h3 id="exportTitle">Download as a spreadsheet</h3>
+      <p class="note">A CSV file that opens in Excel, Google Sheets or Numbers.</p>
+      <label class="field-label" for="exportRange">What to include</label>
+      <select id="exportRange" class="field"></select>
+      <p class="note" id="exportCount"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="exportCancel">Cancel</button>
+        <button class="btn ghost" type="button" id="exportShare" hidden>Share</button>
+        <button class="btn" type="submit">Download</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Money: a savings goal -->
+  <dialog class="dlg" id="goalDlg" aria-labelledby="goalTitle">
+    <form id="goalForm" novalidate>
+      <h3 id="goalTitle">New goal</h3>
+      <label class="field-label" for="goalName">What for?</label>
+      <input id="goalName" class="field" type="text" maxlength="60" autocomplete="off" placeholder="e.g. New phone">
+      <label class="field-label" for="goalTarget">How much do you need?</label>
+      <div class="money-amount"><span aria-hidden="true">₹</span><input id="goalTarget" class="field" type="text" inputmode="decimal" autocomplete="off" maxlength="14" placeholder="0"></div>
+      <label class="field-label" for="goalDue">By when? (optional)</label>
+      <input id="goalDue" class="field" type="date">
+      <p class="dlg-msg" id="goalMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn danger" type="button" id="goalDelete" hidden>Delete</button>
+        <button class="btn ghost" type="button" id="goalCancel">Cancel</button>
+        <button class="btn" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dlg" id="moveDlg" aria-labelledby="moveTitle">
+    <form id="moveForm" novalidate>
+      <h3 id="moveTitle">Add to goal</h3>
+      <p class="note" id="moveNote"></p>
+      <label class="sr-only" for="moveAmount">Amount in rupees</label>
+      <div class="money-amount"><span aria-hidden="true">₹</span><input id="moveAmount" class="field" type="text" inputmode="decimal" autocomplete="off" maxlength="14" placeholder="0"></div>
+      <p class="dlg-msg" id="moveMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="moveCancel">Cancel</button>
+        <button class="btn" type="submit" id="moveSave">Add</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Money: split a bill -->
+  <dialog class="dlg" id="splitDlg" aria-labelledby="splitTitle">
+    <form id="splitForm" novalidate>
+      <h3 id="splitTitle">Split a bill</h3>
+      <label class="sr-only" for="splitAmount">Total you paid, in rupees</label>
+      <div class="money-amount"><span aria-hidden="true">₹</span><input id="splitAmount" class="field" type="text" inputmode="decimal" autocomplete="off" maxlength="14" placeholder="Total you paid"></div>
+      <label class="field-label" for="splitWhat">What was it?</label>
+      <input id="splitWhat" class="field" type="text" maxlength="100" autocomplete="off" placeholder="e.g. Dinner">
+      <div class="field-row">
+        <label class="sr-only" for="splitCat">Category</label>
+        <select id="splitCat" class="field"></select>
+        <label class="sr-only" for="splitDate">Date</label>
+        <input id="splitDate" class="field money-date" type="date">
+      </div>
+      <span class="field-label" id="splitWhoLabel">With whom?</span>
+      <div class="money-cats" id="splitFriends" role="group" aria-labelledby="splitWhoLabel"></div>
+      <div class="step-add">
+        <label class="sr-only" for="splitName">Someone who isn’t on Hustl</label>
+        <input id="splitName" class="field" type="text" maxlength="40" autocomplete="off" placeholder="Someone not on Hustl…" enterkeyhint="done">
+        <button class="btn ghost small" type="button" id="splitAddName">Add</button>
+      </div>
+      <div class="segmented wide two" role="radiogroup" aria-label="How to split">
+        <button class="dial-btn" type="button" role="radio" data-split-how="equal" aria-checked="true">Equally</button>
+        <button class="dial-btn" type="button" role="radio" data-split-how="own" aria-checked="false">Choose amounts</button>
+      </div>
+      <ul class="split-shares" id="splitShares"></ul>
+      <label class="check-row"><input type="checkbox" id="splitMine" checked> <span>I’m part of it too</span></label>
+      <label class="check-row"><input type="checkbox" id="splitExpense" checked> <span>Add my share to my expenses</span></label>
+      <p class="dlg-msg" id="splitMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="splitCancel">Cancel</button>
+        <button class="btn" type="submit" id="splitSave">Split it</button>
       </div>
     </form>
   </dialog>
@@ -1043,19 +1202,21 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.19.0"></script>
+  <script src="config.js?v=2.20.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.19.0" defer></script>
-  <script src="sync.js?v=2.19.0" defer></script>
-  <script src="chat.js?v=2.19.0" defer></script>
-  <script src="ai.js?v=2.19.0" defer></script>
-  <script src="money.js?v=2.19.0" defer></script>
-  <script src="account.js?v=2.19.0" defer></script>
-  <script src="summary.js?v=2.19.0" defer></script>
-  <script src="notify.js?v=2.19.0" defer></script>
-  <script src="calendar.js?v=2.19.0" defer></script>
-  <script src="focus.js?v=2.19.0" defer></script>
-  <script src="search.js?v=2.19.0" defer></script>
-  <script src="lock.js?v=2.19.0" defer></script>
+  <script src="app.js?v=2.20.0" defer></script>
+  <script src="sync.js?v=2.20.0" defer></script>
+  <script src="chat.js?v=2.20.0" defer></script>
+  <script src="ai.js?v=2.20.0" defer></script>
+  <script src="money.js?v=2.20.0" defer></script>
+  <script src="goals.js?v=2.20.0" defer></script>
+  <script src="split.js?v=2.20.0" defer></script>
+  <script src="account.js?v=2.20.0" defer></script>
+  <script src="summary.js?v=2.20.0" defer></script>
+  <script src="notify.js?v=2.20.0" defer></script>
+  <script src="calendar.js?v=2.20.0" defer></script>
+  <script src="focus.js?v=2.20.0" defer></script>
+  <script src="search.js?v=2.20.0" defer></script>
+  <script src="lock.js?v=2.20.0" defer></script>
 </body>
 </html>

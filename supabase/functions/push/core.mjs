@@ -2,7 +2,8 @@
 //
 //   POST {"type":"due"}    — from the database's schedule (every 30 s), with the x-cron-secret header:
 //                            push every reminder that has just come due to all of its owner's devices,
-//                            the morning summaries whose time has come, new chat messages and report alerts.
+//                            the morning summaries whose time has come, new chat messages, report alerts,
+//                            bills coming up and split news.
 //   POST {"type":"added", "alarm_id", "endpoint"} — from the app, signed in: tell the owner's other devices
 //                            that a reminder was added (the device that added it is left out).
 //
@@ -10,7 +11,7 @@
 //                            (the 30-second run is the backstop).
 //
 // ctx = { db, send(subscription, message), env: { CRON_SECRET }, now() }
-// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
+// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
 //         userFromToken(jwt), alarmFor(id, userId) }
 
 export const CORS = {
@@ -105,6 +106,36 @@ export async function sendReportAlerts(ctx) {
   return sent;
 }
 
+const rupees = n => '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2, minimumFractionDigits: Math.round(n * 100) % 100 ? 2 : 0 });
+const BILLS = { food: 'Food', groceries: 'Groceries', transport: 'Travel', shopping: 'Shopping', bills: 'Bill', fun: 'Fun', health: 'Health', study: 'Study', other: 'Bill' };
+// "Rent is due tomorrow: ₹8,000". Several for one person become one notification.
+export function billMessages(rows) {
+  const by = new Map();
+  for (const r of rows) by.set(r.user_id, [...(by.get(r.user_id) || []), r]);
+  return [...by].map(([to, list]) => {
+    const line = r => `${r.note || BILLS[r.category] || 'Bill'}: ${rupees(r.amount)}, due ${r.days === 0 ? 'today' : r.days === 1 ? 'tomorrow' : `in ${r.days} days`}`;
+    list.sort((a, b) => a.days - b.days);
+    return { to, message: { kind: 'bill', title: list.length > 1 ? `🧾 ${list.length} bills coming up` : '🧾 Bill coming up', body: list.slice(0, 4).map(line).join('\n'), tag: 'bill' } };
+  });
+}
+export async function sendBills(ctx) {
+  let sent = 0;
+  for (const m of billMessages(await ctx.db.claimBills())) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(m.to), m.message);
+  return sent;
+}
+export function splitMessage(e) {
+  const what = `${rupees(e.amount)} for ${e.note}`;
+  const body = !e.preview ? 'Open Hustl to see it.'
+    : e.kind === 'new' ? `Your share: ${what}` : e.kind === 'paid' ? `Says they paid ${what}. Tap to confirm.`
+    : e.kind === 'settled' ? `Got your ${what}. You’re settled.` : `Says ${what} isn’t theirs.`;
+  return { kind: 'split', title: `${e.from_name} · ${e.kind === 'new' ? 'split a bill with you' : 'split'}`, body, tag: 'split' };
+}
+export async function sendSplits(ctx) {
+  let sent = 0;
+  for (const e of await ctx.db.claimSplits()) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(e.user_id), splitMessage(e));
+  return sent;
+}
+
 export async function handle(req, ctx) {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
@@ -119,6 +150,8 @@ export async function handle(req, ctx) {
     out.summaries = await extra('summaries', () => sendSummaries(ctx));
     out.messages = await extra('messages', () => sendMessages(ctx));
     out.reports = await extra('reports', () => sendReportAlerts(ctx));
+    out.bills = await extra('bills', () => sendBills(ctx));
+    out.splits = await extra('splits', () => sendSplits(ctx));
     return json(out);
   }
 

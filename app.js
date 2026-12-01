@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.19.0';
+  const APP_VERSION = '2.20.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -107,7 +107,9 @@
     expenses: [],       // Money tab: { id, amount, category, note, spent_on: 'YYYY-MM-DD', deleted, updated_at }
     incomes: [],        // money that came in: the same shape as expenses
     repeats: [],        // entries that repeat: { id, kind: 'expense' | 'income', amount, category, note, every, starts_on, deleted, updated_at }
-    budget: { monthly: 0, updated_at: null },   // monthly spending budget (0 = none)
+    budget: { monthly: 0, updated_at: null },   // monthly spending budget (0 = none); cats: { food: 5000 } per category
+    goals: [],          // savings goals: { id, name, target, due_on, deleted, updated_at }
+    goalMoves: [],      // money put into a goal or taken out: { id, goal_id, amount (+/-), moved_on, deleted, updated_at }
   };
   const PRIORITY_MAX = 6;   // Top Priorities has six lines
   const NOTE_KINDS = ['notes', 'reminders'];
@@ -538,11 +540,14 @@
   const MAX_AMOUNT = 9999999.99;
   const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const INCOME_CATS = ['salary', 'pocket', 'business', 'gift', 'refund', 'other'];
-  const EVERY = ['week', 'month', 'year'];
+  const EVERY = ['once', 'week', 'month', 'year'];   // once: one bill on a later date
+  const REMIND = [0, 1, 3, 7];   // days before a bill is due
   const saveExpenses = () => store.set('expenses', state.expenses);
   const saveIncomes = () => store.set('incomes', state.incomes);
   const saveRepeats = () => store.set('repeats', state.repeats);
   const saveBudget = () => store.set('budget', state.budget);
+  const saveGoals = () => store.set('goals', state.goals);
+  const saveGoalMoves = () => store.set('goalMoves', state.goalMoves);
   const money = v => Math.round(Number(v) * 100) / 100;
   // Expenses and incomes work the same way; only the list, the categories and the words differ.
   const MONEY = {
@@ -561,11 +566,14 @@
     return { ok: { amount: a, category: MONEY[kind].cats.includes(category) ? category : 'other',
       note: String(note || '').trim().replace(/\s+/g, ' ').slice(0, 200), spent_on: day } };
   }
-  async function addMoney(kind, input = {}) {
+  // With an id made from something else (a split, a bill), the same thing is never added twice: it says `already`.
+  async function addMoney(kind, input = {}, id = null) {
     const c = checkMoney(kind, input);
     if (c.error) return c;
-    const e = { id: uuid(), ...c.ok, deleted: false, updated_at: nowISO() };
-    MONEY[kind].list().push(e);
+    const old = id && MONEY[kind].list().find(x => x.id === id);
+    if (old && !old.deleted) return { [kind]: old, already: true };
+    const e = Object.assign(old || { id: id || uuid() }, c.ok, { deleted: false, updated_at: nowISO() });
+    if (!old) MONEY[kind].list().push(e);
     await MONEY[kind].save();
     emit('expenses', [e]);
     return { [kind]: e };
@@ -613,6 +621,7 @@
   // The nth date of a repeat. The 31st becomes the last day of a shorter month; 29 Feb becomes 28 Feb.
   function repeatDay(r, n) {
     const d = parseDay(r.starts_on);
+    if (r.every === 'once') return n ? '9999-12-31' : r.starts_on;
     if (r.every === 'week') return dayKey(addDays(d, 7 * n));
     const first = new Date(d.getFullYear(), d.getMonth() + (r.every === 'year' ? 12 * n : n), 1);
     const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
@@ -621,20 +630,47 @@
   /** Every date of a repeat from one day to another (both included). */
   function repeatDays(r, from, to) {
     const out = [];
-    for (let n = 0; n < 1200; n++) { const k = repeatDay(r, n); if (k > to) break; if (k >= from) out.push(k); }
+    for (let n = 0; n < (r.every === 'once' ? 1 : 1200); n++) { const k = repeatDay(r, n); if (k > to) break; if (k >= from) out.push(k); }
     return out;
   }
-  const nextRepeat = (r, after = dayKey()) => { for (let n = 0; n < 1200; n++) { const k = repeatDay(r, n); if (k > after) return k; } return null; };
-  function checkRepeat({ kind, every, starts_on, ...rest }, { edit = null } = {}) {
+  const nextRepeat = (r, after = dayKey()) => { for (let n = 0; n < (r.every === 'once' ? 1 : 1200); n++) { const k = repeatDay(r, n); if (k > after) return k; } return null; };
+  // A bill can be paid before its day: its entry is then already there (with the id its day would have given it).
+  const entryIds = new Map();   // 'repeat id:day' → entry id, for days coming up
+  async function learnIds() {
+    if (!(window.crypto && crypto.subtle)) return;
+    const today = dayKey();
+    for (const r of state.repeats.slice()) {
+      if (r.deleted) continue;
+      for (const day of repeatDays(r, today, dayKey(addDays(new Date(), 400))).slice(0, 9)) {
+        const k = r.id + ':' + day;
+        if (!entryIds.has(k)) entryIds.set(k, await repeatId(r, day));
+      }
+    }
+  }
+  const isPaid = (r, day) => { const id = entryIds.get(r.id + ':' + day); return !!id && MONEY[r.kind].list().some(e => e.id === id && !e.deleted); };
+  /** The next day a repeat is still to come (one paid early is skipped), or null. */
+  const nextDue = r => { for (let after = dayKey(), i = 0; i < 12; i++) { const k = nextRepeat(r, after); if (!k || !isPaid(r, k)) return k; after = k; } return null; };
+  /** Records the next bill now, dated today, so it isn't added again on its day. */
+  async function payRepeat(id, day) {
+    const r = state.repeats.find(x => x.id === id && !x.deleted);
+    if (!r || !nextRepeat(r, dayKey(addDays(parseDay(day), -1)))) return { error: 'That bill is gone.' };
+    await learnIds();
+    const entry = entryIds.get(r.id + ':' + day);
+    if (!entry) return { error: 'That didn’t work. Please try again.' };
+    return addMoney(r.kind, { amount: r.amount, category: r.category, note: r.note, spent_on: dayKey() }, entry);
+  }
+  const cleanRemind = (v, kind) => (kind === 'expense' && v !== null && v !== '' && v !== undefined && REMIND.includes(Number(v)) ? Number(v) : null);
+  function checkRepeat({ kind, every, starts_on, remind, ...rest }, { edit = null } = {}) {
     if (!MONEY[kind]) return { error: 'That didn’t work. Please try again.' };
     if (!EVERY.includes(every)) return { error: 'Choose how often it repeats.' };
     const c = checkMoney(kind, { ...rest, spent_on: starts_on }, { future: true });
     if (c.error) return c;
     const { spent_on, ...fields } = c.ok, today = dayKey();
     if (edit) { if (spent_on !== edit.starts_on && spent_on < today) return { error: 'Pick today or a later date.' }; }
+    else if (every === 'once' && spent_on <= today) return { error: 'Pick a later date.' };
     else if (spent_on.slice(0, 7) < today.slice(0, 7)) return { error: 'For a repeat, pick a date this month or later.' };
     if (spent_on > dayKey(addDays(new Date(), 366))) return { error: 'Pick a date within a year.' };
-    return { ok: { kind, every, starts_on: spent_on, ...fields } };
+    return { ok: { kind, every, starts_on: spent_on, remind: cleanRemind(remind, kind), tz: myTz(), ...fields } };
   }
   async function addRepeat(input = {}) {
     const c = checkRepeat(input);
@@ -676,18 +712,21 @@
       if (!r || typeof r.id !== 'string' || !r.updated_at || !MONEY[r.kind] || !EVERY.includes(r.every) || !day || !isFinite(a) || a <= 0 || a > MAX_AMOUNT) continue;
       const clean = { id: r.id, kind: r.kind, amount: a, category: MONEY[r.kind].cats.includes(r.category) ? r.category : 'other', note: String(r.note || '').slice(0, 200),
         every: r.every, starts_on: day, deleted: !!r.deleted, updated_at: new Date(r.updated_at).toISOString() };
+      if (r.remind !== undefined) Object.assign(clean, { remind: cleanRemind(r.remind, r.kind), tz: String(r.tz || '').slice(0, 64) || null });   // a database or backup from before bill reminders has none
       const local = byId.get(clean.id);
       if (!local) { state.repeats.push(clean); byId.set(clean.id, clean); changed = true; }
       else if (clean.updated_at > local.updated_at) { Object.assign(local, clean); changed = true; }
+      else if (clean.updated_at === local.updated_at && local.remind === undefined && clean.remind !== undefined) { Object.assign(local, clean); changed = true; }
       if (server && markSynced(byId.get(clean.id), clean.updated_at)) marked = true;
     }
     if (changed || marked) await saveRepeats();
-    if (changed) emit('expenses-merged', null);
+    if (changed) { await learnIds(); emit('expenses-merged', null); }
     return changed;
   }
   // The same id on every device for one repeat on one day, so it can never be added twice (or come back once deleted).
-  async function repeatId(r, day) {
-    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`hustl-repeat:${r.id}:${day}`))).slice(0, 16);
+  const repeatId = (r, day) => madeId(`hustl-repeat:${r.id}:${day}`);
+  async function madeId(text) {   // (the same rule is in repeat_entry_id in supabase.sql)
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))).slice(0, 16);
     h[6] = (h[6] & 15) | 128; h[8] = (h[8] & 63) | 128;
     const x = [...h].map(v => v.toString(16).padStart(2, '0')).join('');
     return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
@@ -710,12 +749,20 @@
         for (const day of repeatDays(r, r.starts_on, today)) {
           const id = await repeatId(r, day);
           if (state.repeats !== repeats) return [];              // another account signed in meanwhile
-          if (list.some(e => e.id === id)) continue;
+          const had = list.find(e => e.id === id);
+          if (had) {
+            if (!had.deleted || dayKey(new Date(had.updated_at)) >= day) continue;
+            // paid early, and that was undone before the day came: now it is due
+            Object.assign(had, { amount: r.amount, category: r.category, note: r.note, spent_on: day, deleted: false, updated_at: new Date(Date.parse(had.updated_at) + 1).toISOString() });
+            added.push({ kind: r.kind, ...had });
+            continue;
+          }
           // dated the day before: any change a person makes to it, on any device, is newer and wins
           const e = { id, amount: r.amount, category: r.category, note: r.note, spent_on: day, deleted: false, updated_at: new Date(Date.parse(day + 'T00:00:00Z') - 864e5).toISOString() };
           list.push(e); added.push({ kind: r.kind, ...e });
         }
       }
+      await learnIds();
       if (added.length) {
         await Promise.all([saveExpenses(), saveIncomes()]);
         emit('expenses', added); emit('expenses-merged', null);
@@ -727,24 +774,127 @@
     return run;
   }
 
-  async function setBudget(monthly) {
+  // { food: '5,000', fun: '' } → { food: 5000 }, or null when an amount isn't one.
+  function cleanCats(o, strict = false) {
+    const out = {};
+    for (const c of EXPENSE_CATS) {
+      const v = o && o[c];
+      if (v === undefined || v === null || String(v).trim() === '') continue;
+      const m = money(parseAmount(v));
+      if (!isFinite(m) || m < 0 || m > MAX_AMOUNT) { if (strict) return null; continue; }
+      if (m) out[c] = m;
+    }
+    return out;
+  }
+  async function setBudget(monthly, catsIn) {
     const m = money(parseAmount(monthly || 0));
     if (!isFinite(m) || m < 0) return { error: 'Enter an amount, or 0 for no budget.' };
     if (m > MAX_AMOUNT) return { error: 'That amount is too large.' };
-    state.budget = { monthly: m, updated_at: nowISO() };
+    const cats = catsIn === undefined ? state.budget.cats : cleanCats(catsIn, true);
+    if (cats === null) return { error: 'One of the category budgets isn’t an amount.' };
+    state.budget = { monthly: m, ...(cats === undefined ? {} : { cats }), updated_at: nowISO() };
     await saveBudget();
     emit('budget', state.budget);
     return { budget: state.budget };
   }
   async function mergeBudget(row) {
     if (!row || !row.updated_at) return false;
-    const m = money(row.monthly), at = new Date(row.updated_at).toISOString();
-    if (!isFinite(m) || m < 0 || (state.budget.updated_at && at <= state.budget.updated_at)) return false;
-    state.budget = { monthly: m, updated_at: at };
+    const m = money(row.monthly), at = new Date(row.updated_at).toISOString(), b = state.budget;
+    // a database, device or backup from before category budgets says nothing about them: they stay
+    const cats = row.cats === undefined ? b.cats : cleanCats(row.cats);
+    if (!isFinite(m) || m < 0) return false;
+    if (b.updated_at && (at < b.updated_at || (at === b.updated_at && !(b.cats === undefined && cats !== undefined)))) return false;
+    state.budget = { monthly: m, ...(cats === undefined ? {} : { cats }), updated_at: at };
     await saveBudget();
     emit('budget-merged', null);
     return true;
   }
+
+  /* ---------------- Savings goals ---------------- */
+  // What's saved is the sum of what was put in and taken out, so two devices adding at once both count.
+  const GOAL_MAX = 30;
+  const goalSaved = id => state.goalMoves.reduce((p, m) => (m.goal_id === id && !m.deleted ? p + Math.round(m.amount * 100) : p), 0) / 100;
+  function checkGoal({ name, target, due_on }) {
+    const n = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 60), t = money(parseAmount(target));
+    if (!n) return { error: 'What are you saving for?' };
+    if (!isFinite(t) || t <= 0) return { error: 'Enter how much you need.' };
+    if (t > MAX_AMOUNT) return { error: 'That amount is too large.' };
+    const due = due_on ? cleanDay(due_on) : null;
+    if (due_on && !due) return { error: 'Pick a date, or leave it empty.' };
+    return { ok: { name: n, target: t, due_on: due } };
+  }
+  async function addGoal(input = {}) {
+    const c = checkGoal(input);
+    if (c.error) return c;
+    if (c.ok.due_on && c.ok.due_on <= dayKey()) return { error: 'Pick a later date, or leave it empty.' };
+    if (state.goals.filter(g => !g.deleted).length >= GOAL_MAX) return { error: `You can have up to ${GOAL_MAX} goals.` };
+    const g = { id: uuid(), ...c.ok, deleted: false, updated_at: nowISO() };
+    state.goals.push(g);
+    await saveGoals();
+    emit('expenses', [g]);
+    return { goal: g };
+  }
+  async function changeGoal(id, changes = {}) {
+    const g = state.goals.find(x => x.id === id);
+    if (!g) return { error: 'That goal is gone.' };
+    if (Object.keys(changes).some(k => k !== 'deleted')) {
+      const c = checkGoal({ ...g, ...changes });
+      if (c.error) return c;
+      if (c.ok.due_on && c.ok.due_on !== g.due_on && c.ok.due_on <= dayKey()) return { error: 'Pick a later date, or leave it empty.' };
+      Object.assign(g, c.ok);
+    }
+    if ('deleted' in changes) g.deleted = !!changes.deleted;
+    g.updated_at = nowISO();
+    await saveGoals();
+    emit('expenses', [g]);
+    return { goal: g };
+  }
+  /** Put money into a goal (amount > 0) or take some out (amount < 0). */
+  async function moveGoal(id, amountIn) {
+    const g = state.goals.find(x => x.id === id && !x.deleted);
+    if (!g) return { error: 'That goal is gone.' };
+    const a = money(parseAmount(amountIn));
+    if (!isFinite(a) || !a) return { error: 'Enter an amount.' };
+    if (Math.abs(a) > MAX_AMOUNT) return { error: 'That amount is too large.' };
+    if (a < 0 && -a > goalSaved(id)) return { error: 'There isn’t that much in this goal.' };
+    const m = { id: uuid(), goal_id: id, amount: a, moved_on: dayKey(), deleted: false, updated_at: nowISO() };
+    state.goalMoves.push(m);
+    await saveGoalMoves();
+    emit('expenses', [m]);
+    return { move: m };
+  }
+  async function undoMove(id, deleted = true) {
+    const m = state.goalMoves.find(x => x.id === id);
+    if (!m) return { error: 'That is gone.' };
+    m.deleted = deleted; m.updated_at = nowISO();
+    await saveGoalMoves();
+    emit('expenses', [m]);
+    return { move: m };
+  }
+  async function mergeRows(list, rows, clean, save, server) {
+    const byId = new Map(list.map(x => [x.id, x]));
+    let changed = false, marked = false;
+    for (const r of rows) {
+      const c = r && typeof r.id === 'string' && r.updated_at ? clean(r) : null;
+      if (!c) continue;
+      Object.assign(c, { id: r.id, deleted: !!r.deleted, updated_at: new Date(r.updated_at).toISOString() });
+      const local = byId.get(c.id);
+      if (!local) { list.push(c); byId.set(c.id, c); changed = true; }
+      else if (c.updated_at > local.updated_at) { Object.assign(local, c); changed = true; }
+      if (server && markSynced(byId.get(c.id), c.updated_at)) marked = true;
+    }
+    if (changed || marked) await save();
+    if (changed) emit('expenses-merged', null);
+    return changed;
+  }
+  const mergeGoals = (rows = [], { server = false } = {}) => mergeRows(state.goals, rows, r => {
+    const t = money(r.target), name = String(r.name || '').trim().slice(0, 60);
+    return name && isFinite(t) && t > 0 && t <= MAX_AMOUNT ? { name, target: t, due_on: cleanDay(String(r.due_on || '').slice(0, 10)) } : null;
+  }, saveGoals, server);
+  const mergeGoalMoves = (rows = [], { server = false } = {}) => mergeRows(state.goalMoves, rows, r => {
+    const a = money(r.amount), day = cleanDay(String(r.moved_on || '').slice(0, 10));
+    return typeof r.goal_id === 'string' && isFinite(a) && a && Math.abs(a) <= MAX_AMOUNT && day ? { goal_id: r.goal_id, amount: a, moved_on: day } : null;
+  }, saveGoalMoves, server);
 
   // Reminders and spending are private to one account. When a different account signs in on this device they are put
   // away under the old account (nothing is lost) and the new account starts with its own.
@@ -752,14 +902,17 @@
     const owner = (await store.get('privateOwner', null)) || (await store.get('syncOwner', null));
     if (owner === uid) { if (!(await store.get('privateOwner', null))) await store.set('privateOwner', uid); return false; }
     if (owner) {
-      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget });
+      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves });
       const mine = await store.get('stash:' + uid, null) || {};
       state.alarms = Array.isArray(mine.alarms) ? mine.alarms : [];
       state.expenses = Array.isArray(mine.expenses) ? mine.expenses : [];
       state.incomes = Array.isArray(mine.incomes) ? mine.incomes : [];
       state.repeats = Array.isArray(mine.repeats) ? mine.repeats : [];
       state.budget = mine.budget && typeof mine.budget.monthly === 'number' ? mine.budget : { monthly: 0, updated_at: null };
-      await Promise.all([saveAlarms(), saveExpenses(), saveIncomes(), saveRepeats(), saveBudget()]);
+      state.goals = Array.isArray(mine.goals) ? mine.goals : [];
+      state.goalMoves = Array.isArray(mine.goalMoves) ? mine.goalMoves : [];
+      await Promise.all([saveAlarms(), saveExpenses(), saveIncomes(), saveRepeats(), saveBudget(), saveGoals(), saveGoalMoves()]);
+      await learnIds();
       if (ringing) closeAlarm();
       renderAlarms(); scheduleAlarms();
       emit('expenses-merged', null);
@@ -935,6 +1088,7 @@
       return;
     }
     if (q.get('chat')) { const id = q.get('chat'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'chat', id }; return; }
+    if (q.get('go') === 'splits' || q.get('go') === 'bills') { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
     if (q.get('go') === 'reports') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'reports' }; return; }
     if (!q.get('alarm') || !['done', 'snooze'].includes(q.get('do'))) return;
     pendingAlarmAction = { id: q.get('alarm'), action: q.get('do') };
@@ -1362,7 +1516,7 @@
   /* ---------------- Backup ---------------- */
   function exportJSON() {
     const data = { app: 'hustl', version: 2, exported_at: nowISO(), tasks: state.tasks, log: state.log, notes: state.notes, alarms: state.alarms,
-      expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget };
+      expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `hustl-backup-${dayKey()}.json`;
@@ -1382,6 +1536,8 @@
       if (Array.isArray(data.incomes)) await mergeIncomes(data.incomes);
       if (Array.isArray(data.repeats)) { await mergeRepeats(data.repeats); await runRepeats({ quiet: true }); }
       if (data.budget && typeof data.budget === 'object') await mergeBudget(data.budget);
+      if (Array.isArray(data.goals)) await mergeGoals(data.goals);
+      if (Array.isArray(data.goalMoves)) await mergeGoalMoves(data.goalMoves);
       if (data.notes && typeof data.notes === 'object') await mergeNotes(NOTE_KINDS.map(kind => ({ kind, ...(data.notes[kind] || {}) })));
       toast(`Imported ${r.tasks} task${r.tasks === 1 ? '' : 's'} 🎶`);
     } catch { toast("Couldn't read that backup file."); }
@@ -1887,11 +2043,12 @@
         if (m.data && m.data.kind === 'summary') toast(`${m.data.title}: ${String(m.data.body || '').split('\n')[0]}`, { duration: 8000 });
         if (m.data && m.data.kind === 'chat') { emit('push', m.data); return; }   // chat.js fetches it (and shows it, unless that chat is open)
         if (m.data && m.data.kind === 'report') { toast('⚑ ' + m.data.body, { duration: 8000 }); emit('push', m.data); return; }
+        if (m.data && (m.data.kind === 'bill' || m.data.kind === 'split')) { toast(`${m.data.title}: ${m.data.body}`, { duration: 8000 }); emit('push', m.data); return; }
         scheduleAlarms();
         if (window.HustlSync) window.HustlSync.syncNow();
         return;
       }
-      if (m.type === 'chat' || m.type === 'reports') { emit('open', { type: m.type, id: m.id }); return; }
+      if (['chat', 'reports', 'splits', 'bills'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
       if (m.type !== 'alarm' || !m.id) return;
       if (ringing === m.id) closeAlarm();
       if (m.action === 'done') await completeAlarm(m.id);
@@ -1999,6 +2156,10 @@
     state.incomes = Array.isArray(incomes) ? incomes : [];
     state.repeats = Array.isArray(repeats) ? repeats : [];
     if (budget && typeof budget.monthly === 'number') state.budget = budget;
+    const [goals, goalMoves] = await Promise.all([store.get('goals', []), store.get('goalMoves', [])]);
+    state.goals = Array.isArray(goals) ? goals : [];
+    state.goalMoves = Array.isArray(goalMoves) ? goalMoves : [];
+    await learnIds();
     rung = new Set(Array.isArray(rungList) ? rungList : []);
     if (settings) Object.assign(state.settings, settings);
     else { try { const t = localStorage.getItem('hustl:theme'); if (t) state.settings.theme = t; } catch {} }
@@ -2027,7 +2188,8 @@
   window.Hustl = {
     version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, completeAlarm, repeatTime, repeatText, deleteAlarm, editTask, toggleStep, moveTask, stepCount, stepDone, tagColor, cleanTag, usedTags, order, dropAlarm, chime, buzz, setFilter, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
-    EXPENSE_CATS, INCOME_CATS, addMoney, changeMoney, addIncome, mergeIncomes, addRepeat, changeRepeat, stopRepeat, mergeRepeats, runRepeats, repeatDays, nextRepeat, saveIncomes, saveRepeats, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount,
+    EXPENSE_CATS, INCOME_CATS, addMoney, changeMoney, addIncome, mergeIncomes, addRepeat, changeRepeat, stopRepeat, mergeRepeats, runRepeats, repeatDays, nextRepeat, saveIncomes, saveRepeats, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount, payRepeat, isPaid, nextDue, madeId, myTz,
+    addGoal, changeGoal, moveGoal, undoMove, goalSaved, mergeGoals, mergeGoalMoves, saveGoals, saveGoalMoves,
     takeOpen: type => { const o = openLater; if (!o || o.type !== type) return null; openLater = null; return o; },
     on: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     ready: new Promise(res => addEventListener('hustl:ready', res, { once: true })),

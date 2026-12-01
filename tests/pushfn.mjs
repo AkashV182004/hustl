@@ -20,11 +20,13 @@ let subs = [
   { user_id: 'u2', endpoint: 'https://push.example/maya', p256dh: 'k', auth: 'a', tz: 'Europe/London' },
 ];
 let summaries = [];
-let messages = [], reports = [], advanced = 0;
+let messages = [], reports = [], bills = [], splits = [], advanced = 0;
 const db = {
   async advanceAlarms() { advanced++; },
   async claimMessages(sender) { const m = messages.filter(x => !sender || x.sender_id === sender); messages = messages.filter(x => !m.includes(x)); return m; },
   async claimReports() { const r = reports; reports = []; return r; },
+  async claimBills() { const b = bills; bills = []; return b; },
+  async claimSplits() { const s = splits; splits = []; return s; },
   async claimSummaries() { const s = summaries; summaries = []; return s; },
   async dueAlarms(nowISO) { return alarms.filter(a => !a.done_at && !a.deleted && a.due_at <= nowISO).map(a => ({ ...a })); },
   async markPushed(id, at) { alarms.find(a => a.id === id).pushed_at = at; },
@@ -94,8 +96,17 @@ ok(pushes.length === 2 && pushes[0].title === '⚑ New report' && pushes[0].body
 reports = [{ user_id: 'u1', reports: 3, reason: 'spam' }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
 ok(pushes[0].body === '3 new reports to look at', 'several at once are one notification');
 ok(advanced > 0, 'each run also brings repeating reminders round');
+
+console.log('\n▶ bills and splits');
+bills = [{ user_id: 'u1', note: 'Rent', category: 'bills', amount: '8000.00', due_on: '2026-11-10', days: 3 }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes.length === 2 && pushes.every(p => p.kind === 'bill' && p.title === '🧾 Bill coming up' && p.body === 'Rent: ₹8,000, due in 3 days'), 'a bill coming up goes to every device of its owner');
+bills = [{ user_id: 'u1', note: 'Rent', category: 'bills', amount: 8000, days: 3 }, { user_id: 'u1', note: '', category: 'health', amount: 99.5, days: 0 }, { user_id: 'u2', note: 'Wifi', category: 'bills', amount: 5, days: 1 }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes.find(p => p.to.endsWith('/phone')).body === 'Health: ₹99.50, due today\nRent: ₹8,000, due in 3 days' && pushes.find(p => p.to.endsWith('/phone')).title === '🧾 2 bills coming up' && pushes.find(p => p.to.endsWith('/maya')).body === 'Wifi: ₹5, due tomorrow', 'several are one notification, soonest first');
+splits = [{ user_id: 'u2', kind: 'new', from_name: 'Akash', note: 'Dinner', amount: '333.33', preview: true }, { user_id: 'u1', kind: 'paid', from_name: 'Maya', note: 'Dinner', amount: 333.33, preview: false }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes[0].to.endsWith('/maya') && pushes[0].title === 'Akash · split a bill with you' && pushes[0].body === 'Your share: ₹333.33 for Dinner' && pushes[0].kind === 'split', 'a friend is told about their share');
+ok(pushes[1].title === 'Maya · split' && !/333|Dinner/.test(pushes[1].body), 'without the details for people who hide them');
 const keep = { ...db };
-for (const k of ['advanceAlarms', 'claimMessages', 'claimReports']) db[k] = async () => { throw new Error('busy'); };
+for (const k of ['advanceAlarms', 'claimMessages', 'claimReports', 'claimBills', 'claimSplits']) db[k] = async () => { throw new Error('busy'); };
 alarms.push({ id: 'a10', user_id: 'u2', text: 'Rings anyway', due_at: iso(-0.1), pushed_at: null, done_at: null, deleted: false });
 pushes = [];
 ok((await call({ type: 'due' }, { 'x-cron-secret': 's3cret' })).status === 200 && pushes.some(p => p.alarm === 'a10'), 'trouble with any of these never holds up reminders');

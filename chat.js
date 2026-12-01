@@ -925,7 +925,7 @@
   }
 
   window.HustlChat = {
-    refresh, open: openConvo, close: () => closeConvo(),
+    refresh, open: openConvo, close: () => closeConvo(), confirm: confirmBox,
     get me() { return me; }, get people() { return people; }, get messages() { return msgs; },
   };
   init();

@@ -36,7 +36,7 @@
     }
     const M = window.HustlMoney;
     for (const [list, kind] of [[st.expenses, 'expense'], [st.incomes, 'income']]) for (const e of list) if (!e.deleted) { const x = days.get(e.spent_on); if (x) x.money.push({ ...e, kind }); }
-    for (const r of st.repeats) if (!r.deleted && M) for (const k of H.repeatDays(r, r.starts_on, lastKey)) { const x = k > today ? days.get(k) : null; if (x) x.money.push({ ...r, coming: true }); }
+    for (const r of st.repeats) if (!r.deleted && M) for (const k of H.repeatDays(r, r.starts_on, lastKey)) { const x = k > today && !H.isPaid(r, k) ? days.get(k) : null; if (x) x.money.push({ ...r, coming: true }); }
     return days;
   }
 

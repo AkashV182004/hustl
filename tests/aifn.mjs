@@ -30,6 +30,8 @@ ok(buildRequest([{ role: 'user', text: 'hi' }], { ...context, tasks: [{ id: 't9'
 
 const withMoney = buildRequest([{ role: 'user', text: 'hi' }], { ...context, money_shared: true, money: { budget: 20000, months: [{ month: '2026-11', spent: 1500.5, income: 30000, by_category: { food: 500.25, evil: 'x' } }],
   recent: Array.from({ length: 80 }, (_, i) => ({ id: 'e' + i, day: '2026-11-05', amount: 10, category: 'food', note: 'n'.repeat(300) })), repeats: [{ note: 'Rent', kind: 'expense', amount: 8000, every: 'month', next: '2026-12-01' }], extra: 'x'.repeat(9999) } }).systemInstruction.parts[0].text;
+const sysOf = c => buildRequest([{ role: 'user', text: 'hi' }], c).systemInstruction.parts[0].text;
+ok(sysOf({ money_shared: true, money: { budget: 1, category_budgets: { food: 4000, bad: 'x' } } }).includes('"category_budgets":{"food":4000,"bad":0}') && !sysOf({ money: { category_budgets: { food: 4000 } } }).includes('4000'), 'category budgets too, only when Money is shared');
 ok(withMoney.includes('"monthly_budget":20000') && withMoney.includes('"spent":1500.5') && withMoney.includes('"food":500.25') && withMoney.includes('"note":"Rent"'), 'it knows the month’s totals, budget and repeats');
 ok((withMoney.match(/"day":"2026-11-05"/g) || []).length === 30 && !withMoney.includes('n'.repeat(81)) && !withMoney.includes('xxxx'), 'kept small: 30 recent entries, short notes, nothing else');
 ok(!buildRequest([{ role: 'user', text: 'hi' }], { ...context, money_shared: true, money: null }).systemInstruction.parts[0].text.includes('\nMoney:'), 'no money recorded → nothing about it is sent');

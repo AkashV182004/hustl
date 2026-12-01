@@ -65,7 +65,7 @@
     });
     const recent = spent.slice().sort((a, b) => b.spent_on.localeCompare(a.spent_on) || b.updated_at.localeCompare(a.updated_at)).slice(0, 30)
       .map(e => ({ id: e.id, day: e.spent_on, amount: e.amount, category: e.category, note: e.note }));
-    return { budget: st.budget.monthly, months, recent, repeats: repeats.slice(0, 30).map(r => ({ note: r.note || r.category, kind: r.kind, amount: r.amount, every: r.every, next: r.starts_on > H.dayKey() ? r.starts_on : H.nextRepeat(r) })) };
+    return { budget: st.budget.monthly, category_budgets: st.budget.cats || {}, months, recent, repeats: repeats.filter(r => H.nextDue(r)).slice(0, 30).map(r => ({ note: r.note || r.category, kind: r.kind, amount: r.amount, every: r.every, next: H.nextDue(r) })) };
   }
   // History for the model: plain text, with what was actually done written underneath its own answers.
   // A message that had a photo is sent as "[photo] …" (only the newest photo itself goes to the model).

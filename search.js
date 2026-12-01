@@ -39,6 +39,7 @@
       const c = inCats[e.category] || ['💰', 'Other'];
       out.push({ group: 'Income', icon: c[0], text: e.note || c[1], sub: () => { const [y, m, d] = e.spent_on.split('-').map(Number); return `+${rupees(e.amount)} · ${c[1]} · ${shortDate(new Date(y, m - 1, d))}`; }, more: `${e.amount} ${c[1]}`, at: e.spent_on, go: () => window.HustlMoney.show(e.id, 'income') });
     }
+    for (const g of st.goals) if (!g.deleted) out.push({ group: 'Savings', icon: '🎯', text: g.name, sub: `${rupees(H.goalSaved(g.id))} of ${rupees(g.target)}`, at: g.updated_at, go: () => window.HustlGoals.show(g.id) });
     const chat = window.HustlChat, me = chat && chat.me;
     if (me) {
       for (const p of chat.people) out.push({ group: 'Chats', icon: '👤', text: p.display_name, sub: p.handle, more: p.handle, at: '9', go: async () => { await H.openScreen('chats'); chat.open(p.id); } });

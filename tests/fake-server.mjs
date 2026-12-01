@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -81,7 +81,7 @@ export function createFakeServer() {
       if (p.fn === 'account_delete') {
         if (files.length) return { data: { ok: false, error: 'files_left' } };
         db.users.delete(me.email); db.profiles.delete(me.id); db.budgets.delete(me.id);
-        for (const t of ['tasks', 'log', 'notes', 'alarms', 'expenses', 'incomes', 'money_repeats']) for (const [k, r] of db[t]) if (r.user_id === me.id) db[t].delete(k);
+        for (const t of ['tasks', 'log', 'notes', 'alarms', 'expenses', 'incomes', 'money_repeats', 'money_goals', 'money_goal_moves']) for (const [k, r] of db[t]) if (r.user_id === me.id) db[t].delete(k);
         db.messages = db.messages.filter(m => m.sender_id !== me.id && m.recipient_id !== me.id);
         db.follows = db.follows.filter(x => x.follower_id !== me.id && x.followee_id !== me.id);
         return { data: { ok: true } };
@@ -127,6 +127,26 @@ export function createFakeServer() {
         if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p_at)) return { error: { message: 'invalid time' } };
         db.summary.set(uid, { user_id: uid, enabled: p_enabled, send_at: p_at + ':00', tz: p_tz });
         return { data: null };
+      }
+      if (!api.noMoney3 && p.fn.startsWith('split_') || p.fn === 'my_splits' && !api.noMoney3) {   // rules checked for real in tests/sql.mjs
+        const a = p.args, name = id => db.profiles.get(id).display_name;
+        if (p.fn === 'my_splits') {
+          return { data: db.splits.filter(s => s.payer === uid || (s.shares.some(h => h.person === uid) && !isBlocked(uid, s.payer))).map(s => ({ id: s.id, note: s.note, total: s.total, category: s.category, day: s.day, mine: s.payer === uid,
+            payer: { id: s.payer, name: name(s.payer) }, shares: s.shares.filter(h => s.payer === uid || h.person === uid).map(h => ({ ...h, name: h.person ? name(h.person) : h.name })) })).reverse() };
+        }
+        if (p.fn === 'split_create') {
+          if (db.splits.some(s => s.id === a.p_id)) return { data: null };
+          if (a.p_shares.some(h => h.person && !mutual(uid, h.person))) return { error: { code: '42501', message: 'not a friend' } };
+          if (a.p_shares.reduce((x, h) => x + Math.round(h.amount * 100), 0) > Math.round(a.p_total * 100)) return { error: { message: 'invalid split' } };
+          db.splits.push({ id: a.p_id, payer: uid, note: a.p_note, total: a.p_total, category: a.p_category, day: a.p_day, shares: a.p_shares.map(h => ({ id: randomUUID(), person: h.person || null, name: h.name || '', amount: h.amount, status: 'owed' })) });
+          return { data: null };
+        }
+        if (p.fn === 'split_delete') { db.splits = db.splits.filter(s => !(s.id === a.p_id && s.payer === uid)); return { data: null }; }
+        const s = db.splits.find(x => x.shares.some(h => h.id === a.p_share)), h = s && s.shares.find(x => x.id === a.p_share);
+        if (!s || (s.payer !== uid && h.person !== uid)) return { error: { message: 'not found' } };
+        if (!(s.payer === uid ? ['settled', 'owed'] : ['paid', 'declined', 'owed']).includes(a.p_status) || (s.payer !== uid && h.status === 'settled')) return { error: { message: 'not allowed' } };
+        h.status = a.p_status;
+        return { data: a.p_status };
       }
       if (p.fn === 'my_expired_media') {
         return { data: [...db.files.entries()].filter(([name, f]) => name.split('/')[0] === uid && Date.parse(f.created_at) < Date.now() - WEEK).map(([name]) => name) };
@@ -238,7 +258,22 @@ export function createFakeServer() {
         return { data: null };
       }
     }
+    if (table === 'money_goals' || table === 'money_goal_moves') {
+      if (api.oldSchema || api.noMoney3) return { error: { code: 'PGRST205', message: `Could not find the table 'public.${table}' in the schema cache` } };
+      if (p.op === 'select') return { data: changed(table, [...db[table].values()].filter(r => r.user_id === uid), p).map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
+      for (const r of [].concat(p.rows)) {
+        const ex = db[table].get(r.id);
+        if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
+        if (table === 'money_goals' ? !(r.target > 0 && r.target < 1e7 && r.name.length >= 1 && r.name.length <= 60) : !(r.amount && Math.abs(r.amount) < 1e7)) return { error: { code: '23514', message: 'check constraint' } };
+        if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
+        db[table].set(r.id, { ...r, server_updated_at: tick() });
+        emit(table, 'UPDATE', db[table].get(r.id));
+      }
+      return { data: null };
+    }
     if (table === 'incomes' || table === 'money_repeats') {
+      if (table === 'money_repeats' && api.noMoney3 && (/remind/.test(p.columns || '') || [].concat(p.rows || []).some(r => 'remind' in r))) return { error: { code: '42703', message: 'column money_repeats.remind does not exist' } };
+      if (table === 'money_repeats' && api.noMoney3 && [].concat(p.rows || []).some(r => r.every === 'once')) return { error: { code: '23514', message: 'check constraint' } };
       if (api.oldSchema || api.noMoney2) return { error: { code: 'PGRST205', message: `Could not find the table 'public.${table}' in the schema cache` } };
       if (p.op === 'select') {
         return { data: changed(table, [...db[table].values()].filter(r => r.user_id === uid), p).map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
@@ -249,10 +284,10 @@ export function createFakeServer() {
           if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
           const good = r.amount > 0 && r.amount < 1e7 && (r.note || '').length <= 200 && (table === 'incomes'
             ? ['salary', 'pocket', 'business', 'gift', 'refund', 'other'].includes(r.category) && /^\d{4}-\d{2}-\d{2}$/.test(r.spent_on)
-            : ['expense', 'income'].includes(r.kind) && ['week', 'month', 'year'].includes(r.every) && /^\d{4}-\d{2}-\d{2}$/.test(r.starts_on));
+            : ['expense', 'income'].includes(r.kind) && ['once', 'week', 'month', 'year'].includes(r.every) && [undefined, null, 0, 1, 3, 7].includes(r.remind) && /^\d{4}-\d{2}-\d{2}$/.test(r.starts_on));
           if (!good) return { error: { code: '23514', message: 'check constraint' } };
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
-          db[table].set(r.id, { ...r, server_updated_at: tick() });
+          db[table].set(r.id, { ...(ex || (table === 'money_repeats' && !api.noMoney3 ? { remind: null, tz: null } : {})), ...r, server_updated_at: tick() });
           emit(table, 'UPDATE', db[table].get(r.id));
         }
         return { data: null };
@@ -268,13 +303,14 @@ export function createFakeServer() {
     }
     if (table === 'money_budget') {
       if (api.oldSchema) return { error: { code: 'PGRST205', message: "Could not find the table 'public.money_budget' in the schema cache" } };
-      if (p.op === 'select') { const b = db.budgets.get(uid); return { data: b ? [{ monthly: b.monthly, updated_at: pg(b.updated_at) }] : [] }; }
+      if (api.noMoney3 && (/cats/.test(p.columns || '') || [].concat(p.rows || []).some(r => 'cats' in r))) return { error: { code: '42703', message: 'column money_budget.cats does not exist' } };
+      if (p.op === 'select') { const b = db.budgets.get(uid); return { data: b ? [{ monthly: b.monthly, updated_at: pg(b.updated_at), ...(api.noMoney3 ? {} : { cats: b.cats ?? null }) }] : [] }; }
       if (p.op === 'upsert') {
         for (const r of [].concat(p.rows)) {
           if (r.user_id !== uid) return rls;
           const ex = db.budgets.get(uid);
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
-          db.budgets.set(uid, { ...r });
+          db.budgets.set(uid, { ...(ex || {}), ...r });
           emit('money_budget', 'UPDATE', db.budgets.get(uid));
         }
         return { data: null };

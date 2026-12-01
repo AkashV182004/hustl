@@ -131,7 +131,7 @@ console.log('\n▶ Hustl AI');
 fake.ai = () => ({ json: { text: 'Set.', actions: [{ name: 'add_reminder', args: { text: 'Water', due_at: at('2026-11-20T09:00:00').toISOString(), repeat: 'day' } }, { name: 'add_reminder', args: { text: 'Class', due_at: at('2026-11-20T09:00:00').toISOString(), repeat: 'week', weekdays: ['mon', 'Friday', 'x'] } }] } });
 await a.click('.radio-key[data-screen="ai"]'); await a.fill('#aiText', 'water daily, class mon and fri'); await a.click('#aiSend');
 ok(await until(a, () => window.Hustl.state.alarms.some(x => x.text === 'Water' && x.repeat === 'day') && window.Hustl.state.alarms.some(x => x.text === 'Class' && x.repeat === 'week' && x.weekdays === 34)), 'it can set repeating ones');
-ok((await a.locator('#aiLog .ai-card').allTextContents()).some(c => c.includes('↻ every Mon, Fri')), 'and the card says so');
+ok(await until(a, () => [...document.querySelectorAll('#aiLog .ai-card')].some(c => c.textContent.includes('↻ every Mon, Fri'))), 'and the card says so');
 
 console.log('\n▶ older databases and backups');
 fake.noRepeatAlarms = true;

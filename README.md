@@ -173,6 +173,16 @@ Track what you spend each month, in rupees.
   came in, spent, and what's left (or "Short by").
 - **Repeats:** choose every week, month or year when adding. Each entry adds itself on its day (missed ones are caught up), and
   one repeat on one date always gets the same id, so several devices never add it twice. Tap a repeat to change it, ✕ stops it.
+- **Category budgets:** in the same box as the monthly budget (`money_budget.cats`). By category then shows what's left; adding an
+  expense says so from 80%.
+- **Compared with last month:** this month so far against the same days of last month, the categories that changed most, six months of bars.
+- **Bills:** a repeating expense, or one **Once, on a later date**, can remind you on the day or 1, 3 or 7 days before. Money lists
+  them, **Paid** adds one early (and it isn't added again on its day). `claim_bill_reminders` sends a notification between 9 and 11 in
+  the morning in the person's time zone, once per bill.
+- **Spreadsheet:** a month, a year or everything as a CSV file (words that could run as a formula get a ' in front).
+- **Savings:** goals with money put in or taken out (`money_goals`, `money_goal_moves`); never counted as spending.
+- **Split:** bills shared with Hustl friends or just names. The friend says "I've paid", the payer confirms. Only records, no payments.
+  The payer sees every share, a friend only their own. `split_*` functions and `my_splits` in `supabase.sql`; needs a connection.
 - **Hustl AI:** "spent 250 on lunch" or **Scan a bill** in Money; each card has Undo. It sees totals and past entries (to answer
   "how much on food this month?") only if the person turns on **Let Hustl AI see my Money** in Settings (off by default, per account).
 - Saved on the device first (works offline and signed out), synced to your account and other devices when signed in

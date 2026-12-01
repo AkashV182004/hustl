@@ -107,7 +107,8 @@ function cleanMoney(m) {
     by_category: Object.fromEntries(Object.entries(x.by_category || {}).slice(0, 12).map(([k, v]) => [clip(k, 20), num(v)])) }));
   const recent = (Array.isArray(m.recent) ? m.recent : []).slice(0, 30).map(e => ({ id: clip(e.id, 64), day: clip(e.day, 10), amount: num(e.amount), category: clip(e.category, 20), note: clip(e.note, 80) }));
   const repeats = (Array.isArray(m.repeats) ? m.repeats : []).slice(0, 30).map(r => ({ note: clip(r.note, 80), kind: clip(r.kind, 10), amount: num(r.amount), every: clip(r.every, 10), next: clip(r.next, 10) }));
-  return { monthly_budget: num(m.budget), months, recent_expenses: recent, repeats };
+  const category_budgets = Object.fromEntries(Object.entries(m.category_budgets && typeof m.category_budgets === 'object' ? m.category_budgets : {}).slice(0, 12).map(([k, v]) => [clip(k, 20), num(v)]));
+  return { monthly_budget: num(m.budget), category_budgets, months, recent_expenses: recent, repeats };
 }
 
 const clip = (s, n) => String(s ?? '').slice(0, n);

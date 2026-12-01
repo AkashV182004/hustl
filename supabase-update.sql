@@ -1,4 +1,4 @@
--- Hustl update 2.19 (steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.20 (category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -851,5 +851,286 @@ alter table public.tasks add column if not exists subtasks jsonb
   check (case when jsonb_typeof(subtasks) = 'array' then jsonb_array_length(subtasks) <= 20 and char_length(subtasks::text) <= 6000 else subtasks is null end);
 alter table public.tasks add column if not exists pos double precision;
 alter table public.tasks add column if not exists tag text check (char_length(tag) between 1 and 20);
+
+-- ---------------------------------------------------------------------
+-- MONEY, part 3 — a budget per category, bill reminders (and one-off bills), savings goals.
+-- ---------------------------------------------------------------------
+alter table public.money_budget add column if not exists cats jsonb
+  check (cats is null or (jsonb_typeof(cats) = 'object' and char_length(cats::text) <= 600));
+alter table public.money_repeats add column if not exists remind smallint check (remind in (0, 1, 3, 7));   -- days before; null = no reminder
+alter table public.money_repeats add column if not exists tz text check (char_length(tz) <= 64);
+alter table public.money_repeats drop constraint if exists money_repeats_every_check;
+alter table public.money_repeats add constraint money_repeats_every_check check (every in ('once', 'week', 'month', 'year'));
+
+create table if not exists public.money_goals (
+  id                uuid primary key,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  name              text not null check (char_length(name) between 1 and 60),
+  target            numeric(12, 2) not null check (target > 0 and target < 10000000),
+  due_on            date,
+  deleted           boolean not null default false,
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+-- What's saved is the sum of these, so two devices adding at once both count.
+create table if not exists public.money_goal_moves (
+  id                uuid primary key,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  goal_id           uuid not null,
+  amount            numeric(12, 2) not null check (amount <> 0 and abs(amount) < 10000000),
+  moved_on          date not null,
+  deleted           boolean not null default false,
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+create index if not exists money_goals_user_changed_idx on public.money_goals (user_id, server_updated_at);
+create index if not exists money_goal_moves_user_changed_idx on public.money_goal_moves (user_id, server_updated_at);
+drop trigger if exists money_goals_before_write on public.money_goals;
+create trigger money_goals_before_write before insert or update on public.money_goals
+  for each row execute function public.money_before_write();
+drop trigger if exists money_goal_moves_before_write on public.money_goal_moves;
+create trigger money_goal_moves_before_write before insert or update on public.money_goal_moves
+  for each row execute function public.money_before_write();
+alter table public.money_goals enable row level security;
+drop policy if exists "money_goals: own rows" on public.money_goals;
+create policy "money_goals: own rows" on public.money_goals for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+alter table public.money_goal_moves enable row level security;
+drop policy if exists "money_goal_moves: own rows" on public.money_goal_moves;
+create policy "money_goal_moves: own rows" on public.money_goal_moves for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'money_goals') then
+    alter publication supabase_realtime add table public.money_goals;
+  end if;
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'money_goal_moves') then
+    alter publication supabase_realtime add table public.money_goal_moves;
+  end if;
+end $$;
+
+-- Is a bill due on this day? The 31st becomes the last day of a shorter month (as in the app).
+create or replace function public.bill_on(p_starts date, p_every text, p_day date)
+returns boolean language sql immutable set search_path = '' as $$
+  select p_day >= p_starts and case p_every
+    when 'once' then p_day = p_starts
+    when 'week' then (p_day - p_starts) % 7 = 0
+    when 'month' then x.same
+    when 'year' then x.same and extract(month from p_day) = extract(month from p_starts)
+    else false end
+  from (select extract(day from p_day) = least(extract(day from p_starts),
+    extract(day from date_trunc('month', p_day::timestamp) + interval '1 month' - interval '1 day')) as same) x;
+$$;
+-- The id the app gives a repeat's entry on one day (madeId in app.js).
+create or replace function public.repeat_entry_id(p_repeat uuid, p_day date)
+returns uuid language plpgsql immutable set search_path = '' as $$
+declare h bytea := substring(sha256(convert_to('hustl-repeat:' || p_repeat || ':' || to_char(p_day, 'YYYY-MM-DD'), 'UTF8')) from 1 for 16);
+begin
+  h := set_byte(h, 6, (get_byte(h, 6) & 15) | 128);
+  h := set_byte(h, 8, (get_byte(h, 8) & 63) | 128);
+  return encode(h, 'hex')::uuid;
+end $$;
+-- Each bill is announced once.
+create table if not exists public.bill_pushes (
+  repeat_id uuid not null references public.money_repeats (id) on delete cascade,
+  due_on    date not null,
+  at        timestamptz not null default now(),
+  primary key (repeat_id, due_on)
+);
+alter table public.bill_pushes enable row level security;
+revoke all on public.bill_pushes from public, anon, authenticated;
+
+-- Server only: bills coming up that their owner asked to be reminded of, between 9 and 11 in the morning there.
+-- One that is already paid is left out.
+create or replace function public.claim_bill_reminders()
+returns table (user_id uuid, note text, category text, amount numeric, due_on date, days integer)
+language plpgsql security definer set search_path = '' as $$
+declare r record; l timestamp; d date;
+begin
+  for r in select x.id, x.user_id, x.note, x.category, x.amount, x.every, x.starts_on, x.remind, x.tz from public.money_repeats x
+           where x.remind is not null and x.kind = 'expense' and not x.deleted and x.tz is not null loop
+    begin
+      l := now() at time zone r.tz;
+      continue when l::time < time '09:00' or l::time >= time '11:00';
+      for i in 0..r.remind loop
+        d := l::date + i;
+        continue when not public.bill_on(r.starts_on, r.every, d);
+        -- paid early (and that wasn't undone before the day came)
+        continue when exists (select 1 from public.expenses e where e.id = public.repeat_entry_id(r.id, d)
+                                and (e.spent_on < d or i > 0) and (not e.deleted or (e.updated_at at time zone r.tz)::date >= d));
+        insert into public.bill_pushes (repeat_id, due_on) values (r.id, d) on conflict do nothing;
+        if found then
+          user_id := r.user_id; note := r.note; category := r.category; amount := r.amount; due_on := d; days := i;
+          return next;
+        end if;
+      end loop;
+    exception when others then null;   -- one bad row (say, an unknown time zone) never stops the others
+    end;
+  end loop;
+end $$;
+revoke all on function public.bill_on(date, text, date) from public, anon, authenticated;
+revoke all on function public.repeat_entry_id(uuid, date) from public, anon, authenticated;
+revoke all on function public.claim_bill_reminders() from public, anon, authenticated;
+grant execute on function public.claim_bill_reminders() to service_role;
+
+-- ---------------------------------------------------------------------
+-- SPLITS — a bill one person paid, shared with friends. Only records: no money moves.
+-- The payer sees every share; anyone else sees only their own. Only the functions below touch these tables.
+-- ---------------------------------------------------------------------
+create table if not exists public.splits (
+  id         uuid primary key,
+  payer_id   uuid not null references public.profiles (id) on delete cascade,
+  note       text not null check (char_length(note) between 1 and 100),
+  total      numeric(12, 2) not null check (total > 0 and total < 10000000),
+  category   text not null check (category in ('food', 'groceries', 'transport', 'shopping', 'bills', 'fun', 'health', 'study', 'other')),
+  spent_on   date not null,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.split_shares (
+  id         uuid primary key default gen_random_uuid(),
+  split_id   uuid not null references public.splits (id) on delete cascade,
+  person_id  uuid references public.profiles (id) on delete set null,   -- null: someone who isn't on Hustl
+  name       text not null check (char_length(name) between 1 and 40),
+  amount     numeric(12, 2) not null check (amount > 0 and amount < 10000000),
+  status     text not null default 'owed' check (status in ('owed', 'paid', 'settled', 'declined')),   -- paid: they say so; settled: the payer agrees
+  told       text[] not null default '{}',                              -- each kind of news goes out once
+  changed_at timestamptz not null default now(),
+  unique (split_id, person_id)
+);
+create index if not exists splits_payer_idx on public.splits (payer_id, created_at);
+create index if not exists split_shares_split_idx on public.split_shares (split_id);
+create index if not exists split_shares_person_idx on public.split_shares (person_id);
+-- News waiting to be sent as notifications; gone once sent.
+create table if not exists public.split_events (
+  id      bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  from_id uuid not null references public.profiles (id) on delete cascade,
+  kind    text not null,
+  note    text not null,
+  amount  numeric(12, 2) not null,
+  at      timestamptz not null default now()
+);
+alter table public.splits enable row level security;
+alter table public.split_shares enable row level security;
+alter table public.split_events enable row level security;
+revoke all on public.splits, public.split_shares, public.split_events from public, anon, authenticated;
+
+-- p_shares: [{ person: friend's id, amount }, { name: 'Ravi', amount }]; what is left of the total is the payer's own.
+-- Sending the same id again changes nothing, so a lost answer can be retried.
+create or replace function public.split_create(p_id uuid, p_note text, p_total numeric, p_category text, p_day date, p_shares jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); s jsonb; who uuid; n text; a numeric; used numeric := 0; sid uuid;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-split:' || me::text));
+  if exists (select 1 from public.splits where id = p_id) then
+    if exists (select 1 from public.splits where id = p_id and payer_id = me) then return; end if;
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if jsonb_typeof(p_shares) is distinct from 'array' or jsonb_array_length(p_shares) not between 1 and 20
+     or p_day is null or p_day > current_date + 1 or p_total <> round(p_total, 2) then
+    raise exception 'invalid split' using errcode = '22023';
+  end if;
+  if (select count(*) from public.splits where payer_id = me and created_at > now() - interval '1 day') >= 30 then
+    raise exception 'too many splits' using errcode = 'P0001';
+  end if;
+  insert into public.splits (id, payer_id, note, total, category, spent_on)
+  values (p_id, me, left(btrim(regexp_replace(coalesce(p_note, ''), '\s+', ' ', 'g')), 100), p_total, p_category, p_day);
+  for s in select value from jsonb_array_elements(p_shares) loop
+    a := (s ->> 'amount')::numeric;
+    if a is null or a <= 0 or a <> round(a, 2) then raise exception 'invalid split' using errcode = '22023'; end if;
+    used := used + a;
+    who := nullif(s ->> 'person', '')::uuid;
+    if who is not null then
+      if who = me or not public.is_mutual(me, who) then raise exception 'not a friend' using errcode = '42501'; end if;
+      select p.display_name into n from public.profiles p where p.id = who;
+    else
+      n := left(btrim(regexp_replace(coalesce(s ->> 'name', ''), '\s+', ' ', 'g')), 40);
+    end if;
+    insert into public.split_shares (split_id, person_id, name, amount, told) values (p_id, who, n, a, '{new}') returning id into sid;
+    if who is not null then
+      insert into public.split_events (user_id, from_id, kind, note, amount)
+      select who, me, 'new', x.note, a from public.splits x where x.id = p_id;
+    end if;
+  end loop;
+  if used > p_total then raise exception 'invalid split' using errcode = '22023'; end if;
+end $$;
+
+-- The payer: 'settled' (got it back) or 'owed' again. The friend: 'paid' (the payer then confirms), 'declined' (not mine), or 'owed' again.
+create or replace function public.split_status(p_share uuid, p_status text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); h public.split_shares; s public.splits; tell uuid;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select * into h from public.split_shares where id = p_share for update;
+  select * into s from public.splits where id = h.split_id;
+  if s.id is null or p_status is null or not (s.payer_id = me or (h.person_id is not null and h.person_id = me and not public.is_blocked(me, s.payer_id))) then
+    raise exception 'not found' using errcode = 'P0002';
+  end if;
+  if s.payer_id = me then
+    if p_status not in ('settled', 'owed') or (h.status = 'declined' and p_status = 'owed') then raise exception 'not allowed' using errcode = '42501'; end if;
+    tell := case when p_status = 'settled' then h.person_id end;
+  else
+    if p_status not in ('paid', 'declined', 'owed') or h.status = 'settled' then raise exception 'not allowed' using errcode = '42501'; end if;
+    tell := case when p_status <> 'owed' then s.payer_id end;
+  end if;
+  if h.status = p_status then return p_status; end if;
+  if p_status = any (h.told) or (tell is not null and public.is_blocked(me, tell)) then tell := null; end if;
+  update public.split_shares set status = p_status, changed_at = now(),
+    told = case when tell is null then told else told || p_status end where id = p_share;
+  if tell is not null then
+    insert into public.split_events (user_id, from_id, kind, note, amount) values (tell, me, p_status, s.note, h.amount);
+  end if;
+  return p_status;
+end $$;
+
+-- Only the payer can remove a split (their friends' shares go with it).
+create or replace function public.split_delete(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  delete from public.splits where id = p_id and payer_id = auth.uid();
+end $$;
+
+-- Everything I paid for others and every share of mine (from people I haven't blocked, and who haven't blocked me):
+-- all that is open, and the last year of what is settled.
+create or replace function public.my_splits()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(to_jsonb(z) - 'created_at' order by z.day desc, z.created_at desc), '[]'::jsonb) from (
+    select s.id, s.note, s.total, s.category, s.spent_on as day, s.payer_id = auth.uid() as mine, s.created_at,
+      jsonb_build_object('id', s.payer_id, 'name', p.display_name) as payer,
+      (select jsonb_agg(jsonb_build_object('id', h.id, 'person', h.person_id, 'name', coalesce(q.display_name, h.name), 'amount', h.amount, 'status', h.status) order by h.name)
+         from public.split_shares h left join public.profiles q on q.id = h.person_id
+         where h.split_id = s.id and (s.payer_id = auth.uid() or h.person_id = auth.uid())) as shares
+    from public.splits s join public.profiles p on p.id = s.payer_id
+    where (s.payer_id = auth.uid()
+        or (exists (select 1 from public.split_shares h where h.split_id = s.id and h.person_id = auth.uid()) and not public.is_blocked(auth.uid(), s.payer_id)))
+      and (s.created_at > now() - interval '1 year'
+        or exists (select 1 from public.split_shares h where h.split_id = s.id and h.status in ('owed', 'paid') and (s.payer_id = auth.uid() or h.person_id = auth.uid())))
+    order by s.created_at desc limit 500
+  ) z;
+$$;
+
+-- Server only: split news to send (under the same switch as chat notifications); each is handed out once.
+create or replace function public.claim_split_events()
+returns table (user_id uuid, kind text, from_name text, note text, amount numeric, preview boolean)
+language sql security definer set search_path = '' as $$
+  with gone as (delete from public.split_events e returning e.*)
+  select g.user_id, g.kind, p.display_name, g.note, g.amount, coalesce(n.preview, true)
+  from gone g join public.profiles p on p.id = g.from_id left join public.notify_prefs n on n.user_id = g.user_id
+  where g.at > now() - interval '1 hour' and coalesce(n.chat, true) and not public.is_blocked(g.user_id, g.from_id)
+  order by g.id;
+$$;
+revoke all on function public.split_create(uuid, text, numeric, text, date, jsonb) from public, anon;
+revoke all on function public.split_status(uuid, text) from public, anon;
+revoke all on function public.split_delete(uuid) from public, anon;
+revoke all on function public.my_splits() from public, anon;
+grant execute on function public.split_create(uuid, text, numeric, text, date, jsonb) to authenticated;
+grant execute on function public.split_status(uuid, text) to authenticated;
+grant execute on function public.split_delete(uuid) to authenticated;
+grant execute on function public.my_splits() to authenticated;
+revoke all on function public.claim_split_events() from public, anon, authenticated;
+grant execute on function public.claim_split_events() to service_role;
 
 notify pgrst, 'reload schema';
