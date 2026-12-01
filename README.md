@@ -183,6 +183,17 @@ Track what you spend each month, in rupees.
 - **Savings:** goals with money put in or taken out (`money_goals`, `money_goal_moves`); never counted as spending.
 - **Split:** bills shared with Hustl friends or just names. The friend says "I've paid", the payer confirms. Only records, no payments.
   The payer sees every share, a friend only their own. `split_*` functions and `my_splits` in `supabase.sql`; needs a connection.
+
+## Voice, day planner, AI chats, shared lists, streak board (2.21)
+
+- **Voice** (`voice.js`): a microphone at tasks, reminders, notes, chats, lists and Hustl AI. It uses the browser's speech service
+  (`SpeechRecognition`); hidden where there is none. Language in Settings → Voice.
+- **Day planner** (`planner.js`, table `day_plans`): gives the day's tasks a time around reminders and fixed things; works offline.
+  Hustl AI can make one too (`plan_day`).
+- **Hustl AI chats** (`ai.js`): General, Study, Work, Personal and your own, each with its own conversation on the device.
+- **Shared lists** (`lists.js`, `shared_list*` tables, `list_*` functions): the owner invites friends, who join or not. Lines work
+  offline and are live. Nothing is written except through the functions; only people who joined can read the lines.
+- **Streak board** (`streaks.js`, `streak_share`, `streak_board()`): off until switched on; you see friends who share, they see you.
 - **Hustl AI:** "spent 250 on lunch" or **Scan a bill** in Money; each card has Undo. It sees totals and past entries (to answer
   "how much on food this month?") only if the person turns on **Let Hustl AI see my Money** in Settings (off by default, per account).
 - Saved on the device first (works offline and signed out), synced to your account and other devices when signed in

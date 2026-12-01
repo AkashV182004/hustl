@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.20.0">
+  <link rel="stylesheet" href="styles.css?v=2.21.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -154,15 +154,19 @@
                 </div>
                 <div class="j-tools">
                   <button class="tool-btn" type="button" id="calendarBtn">📅 Calendar</button>
+                  <button class="tool-btn" type="button" id="planBtn">🗓 Plan</button>
                   <button class="tool-btn" type="button" id="focusBtn">⏱ Focus</button>
+                  <button class="tool-btn" type="button" id="sharedBtn">👥 Lists</button>
                   <button class="tool-btn" type="button" id="reorderBtn" aria-pressed="false">⇅ Reorder</button>
                 </div>
+                <button class="plan-now" type="button" id="planNow" hidden></button>
                 <div class="tag-row" id="tagRow" role="group" aria-label="Show tag" hidden></div>
                 <ul class="task-list j-lines" id="taskList" aria-live="polite"></ul>
                 <form class="j-add" id="addForm" autocomplete="off" novalidate>
                   <span class="j-box" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="box" d="M4.5 4.5h15v15h-15z"/><path class="tick" d="M7.5 12.5l3.2 3.2 6.3-7.4"/></svg></span>
                   <label for="taskInput" class="sr-only">New task</label>
                   <input id="taskInput" class="j-input" type="text" maxlength="500" placeholder="Write a list item…" enterkeyhint="done">
+                  <button class="icon-plain mic-btn" type="button" data-mic="taskInput" aria-label="Speak a task" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
                   <button class="j-addbtn" type="submit" aria-label="Add task"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
                   <div class="kind-row" role="radiogroup" aria-label="Add as">
                     <span class="kind-label">Add as:</span>
@@ -195,6 +199,7 @@
                     <span class="j-box" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="box" d="M4.5 4.5h15v15h-15z"/><path class="tick" d="M7.5 12.5l3.2 3.2 6.3-7.4"/></svg></span>
                     <label for="prioInput" class="sr-only">New top priority</label>
                     <input id="prioInput" class="j-input" type="text" maxlength="500" placeholder="Add a top priority…" enterkeyhint="done">
+                    <button class="icon-plain mic-btn" type="button" data-mic="prioInput" aria-label="Speak a top priority" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
                     <button class="j-addbtn" type="submit" aria-label="Add top priority"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
                   </form>
                   <p class="j-hint" id="prioHint">Tap ⚡ on any task to make it a top priority (up to 6).</p>
@@ -202,7 +207,8 @@
 
                 <section class="j-panel j-notes" aria-labelledby="notesLabel">
                   <h3 class="j-plate" id="notesLabel">Notes &amp; Ideas</h3>
-                  <textarea id="notesText" class="j-text" maxlength="5000" aria-labelledby="notesLabel" placeholder="Jot down notes and ideas…"></textarea>
+                  <button class="icon-plain mic-btn note-mic" type="button" data-mic="notesText" aria-label="Speak a note" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
+                  <textarea id="notesText" data-voice-lines class="j-text" maxlength="5000" aria-labelledby="notesLabel" placeholder="Jot down notes and ideas…"></textarea>
                   <svg class="j-quill" viewBox="0 0 90 90" aria-hidden="true"><use href="#quill"/></svg>
                   <span class="j-saved" id="notesSaved" aria-live="polite"></span>
                 </section>
@@ -212,7 +218,10 @@
                   <ul class="alarm-list" id="alarmList" aria-label="Reminders with an alarm"></ul>
                   <form class="alarm-add" id="alarmForm" autocomplete="off" novalidate>
                     <label for="alarmText" class="sr-only">Remind me to</label>
-                    <input id="alarmText" class="j-input" type="text" maxlength="200" placeholder="Remind me to…" enterkeyhint="next">
+                    <div class="alarm-words">
+                      <input id="alarmText" class="j-input" type="text" maxlength="200" placeholder="Remind me to…" enterkeyhint="next">
+                      <button class="icon-plain mic-btn" type="button" data-mic="alarmText" aria-label="Speak a reminder" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
+                    </div>
                     <div class="alarm-when">
                       <label for="alarmAt" class="sr-only">Date and time</label>
                       <input id="alarmAt" class="alarm-at" type="datetime-local" step="60">
@@ -307,6 +316,12 @@
           </div>
 
           <div id="chatsSignedIn" hidden>
+            <div class="segmented wide friend-tabs" role="tablist" aria-label="Friends">
+              <button class="dial-btn" type="button" role="tab" data-friend-tab="chats" aria-selected="true" aria-controls="friendsChats">Chats</button>
+              <button class="dial-btn" type="button" role="tab" data-friend-tab="lists" aria-selected="false" aria-controls="friendsLists">Lists<span class="tab-count" id="listsCount" hidden></span></button>
+              <button class="dial-btn" type="button" role="tab" data-friend-tab="streaks" aria-selected="false" aria-controls="friendsStreaks">Streaks</button>
+            </div>
+            <div id="friendsChats" role="tabpanel" aria-label="Chats">
             <div class="panel id-card">
               <div class="id-text">
                 <span class="eyebrow-dark">Your User ID</span>
@@ -340,6 +355,31 @@
               <p class="hand big">No friends here yet 🎧</p>
               <p class="note">Tap <b>Add friend</b> and enter their User ID, or share yours above. You can chat once you follow each other.</p>
             </div>
+            </div>
+
+            <div id="friendsLists" role="tabpanel" aria-label="Shared lists" hidden>
+              <p class="note offline-msg" id="listNote" hidden></p>
+              <ul class="plain-list" id="listInvites"></ul>
+              <ul class="plain-list" id="listAll"></ul>
+              <div class="panel people-empty" id="listEmpty">
+                <p class="hand big">One list, everyone on it 🛒</p>
+                <p class="note">Make a family shopping list or a study group’s list. Everyone you invite can add lines and tick them off.</p>
+              </div>
+              <button class="btn" type="button" id="listNew">＋ New shared list</button>
+            </div>
+
+            <div id="friendsStreaks" role="tabpanel" aria-label="Streaks" hidden>
+              <div class="panel">
+                <label class="toggle">
+                  <input type="checkbox" id="streakShare">
+                  <span class="toggle-switch" aria-hidden="true"></span>
+                  <span>Share my streak with friends <small>Only the numbers: your streak, your best, and which days you ticked something. Never your tasks.</small></span>
+                </label>
+                <p class="note spaced" id="streakIntro"></p>
+              </div>
+              <ol class="plain-list panel streak-board" id="streakBoard" hidden></ol>
+              <p class="note" id="streakNote"></p>
+            </div>
           </div>
         </div>
 
@@ -372,6 +412,7 @@
           <form class="composer" id="composer" novalidate>
             <label class="sr-only" for="composerText">Write a note</label>
             <textarea id="composerText" class="field" rows="1" maxlength="4000" placeholder="Write a note…" enterkeyhint="send"></textarea>
+            <button class="icon-plain mic-btn" type="button" data-mic="composerText" aria-label="Speak a message" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
             <button class="icon-plain camera-btn" type="button" id="cameraBtn" aria-label="Take a picture" title="Take a picture">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3.2l1.6-2.5h6.4l1.6 2.5H20v10H4z"/><circle cx="12" cy="13" r="3.6"/></svg>
             </button>
@@ -414,6 +455,7 @@
           </div>
         </div>
         <div class="ai-chat" id="aiChat">
+          <div class="ai-chats" id="aiChats" role="group" aria-label="Chats with Hustl AI"></div>
           <p class="note offline-msg" id="aiOffline" hidden>Radio's off… Hustl AI needs an internet connection.</p>
           <ol class="ai-log" id="aiLog" aria-live="polite"></ol>
           <div class="ai-suggest" id="aiSuggest">
@@ -440,11 +482,12 @@
             </div>
             <label class="sr-only" for="aiText">Ask Hustl AI</label>
             <textarea id="aiText" class="field" rows="1" maxlength="2000" placeholder="Ask Hustl AI…" enterkeyhint="send"></textarea>
+            <button class="icon-plain mic-btn" type="button" data-mic="aiText" aria-label="Speak to Hustl AI" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
             <button class="btn send-btn" type="submit" id="aiSend" aria-label="Send">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/></svg>
             </button>
           </form>
-          <p class="note ai-privacy">Hustl AI uses Google Gemini: your messages, photos, tasks and reminders are sent to Google to answer, and Money only if you allow it in Settings. It can make mistakes, so check what it changes. <a class="linkish" href="privacy.html">Privacy</a> <button class="linkish" type="button" id="aiClear">Clear chat</button></p>
+          <p class="note ai-privacy">Hustl AI uses Google Gemini: your messages, photos, tasks, reminders and day plan are sent to Google to answer, and Money only if you allow it in Settings. It can make mistakes, so check what it changes. <a class="linkish" href="privacy.html">Privacy</a> <button class="linkish" type="button" id="aiClear">Clear this chat</button></p>
         </div>
       </section>
 
@@ -683,7 +726,7 @@
           <label class="toggle">
             <input type="checkbox" id="notifyChat">
             <span class="toggle-switch" aria-hidden="true"></span>
-            <span>Tell me about new messages and splits <small>Even when Hustl is closed, on each device where notifications are on.</small></span>
+            <span>Tell me about new messages, splits and shared lists <small>Even when Hustl is closed, on each device where notifications are on.</small></span>
           </label>
           <label class="toggle" id="notifyPreviewRow">
             <input type="checkbox" id="notifyPreview">
@@ -698,6 +741,13 @@
           <h3>Reports <span id="reportsCount"></span></h3>
           <p class="note" id="reportsNone">Nothing to look at.</p>
           <ul class="reports-list" id="reportsList"></ul>
+        </div>
+
+        <div class="panel" id="voicePanel">
+          <h3>Voice</h3>
+          <label class="field-label" for="voiceLang">Language I speak</label>
+          <select id="voiceLang" class="field"></select>
+          <p class="note spaced" id="voiceNote"></p>
         </div>
 
         <div class="panel" id="aiSharePanel" hidden>
@@ -847,6 +897,149 @@
         <button class="btn small" type="submit">Add</button>
       </form>
     </div>
+  </dialog>
+
+  <!-- Day planner -->
+  <dialog class="search-dlg cal-dlg plan-dlg" id="planDlg" aria-label="Day planner">
+    <div class="cal-head">
+      <div class="segmented plan-days" role="radiogroup" aria-label="Day">
+        <button class="dial-btn" type="button" role="radio" data-plan-day="today" aria-checked="true">Today</button>
+        <button class="dial-btn" type="button" role="radio" data-plan-day="tomorrow" aria-checked="false">Tomorrow</button>
+      </div>
+      <button class="btn ghost small" type="button" id="planClose">Close</button>
+    </div>
+    <div class="cal-body" id="planBody">
+      <div class="plan-set">
+        <label>From <input id="planFrom" class="field" type="time" step="300" required></label>
+        <label>Until <input id="planTo" class="field" type="time" step="300" required></label>
+        <label>Breaks <select id="planGap" class="field"><option value="0">None</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option><option value="30">30 min</option></select></label>
+      </div>
+      <div class="row plan-btns">
+        <button class="btn" type="button" id="planGo">Plan it</button>
+        <button class="btn ghost" type="button" id="planAi">✨ Ask Hustl AI</button>
+        <button class="linkish" type="button" id="planClear" hidden>Clear</button>
+      </div>
+      <p class="note" id="planEmpty">“Plan it” gives each of the day’s tasks a time, around your reminders. Nothing is moved off your list.</p>
+      <ol class="plan-list" id="planList"></ol>
+      <p class="note" id="planNote"></p>
+      <div id="planRestBox" hidden>
+        <h4>Not in the plan</h4>
+        <ul class="plan-list" id="planRest"></ul>
+      </div>
+      <h4>Something at a set time</h4>
+      <form class="plan-add" id="planAdd" autocomplete="off" novalidate>
+        <label class="sr-only" for="planText">What</label>
+        <input id="planText" class="field" type="text" maxlength="120" placeholder="Lunch, a class…" enterkeyhint="done">
+        <label class="sr-only" for="planAt">At</label>
+        <input id="planAt" class="field" type="time" step="300">
+        <label class="sr-only" for="planLen">How long</label>
+        <select id="planLen" class="field"><option value="15">15 min</option><option value="30" selected>30 min</option><option value="45">45 min</option><option value="60">1 h</option><option value="90">1 h 30 min</option><option value="120">2 h</option><option value="180">3 h</option></select>
+        <button class="btn small" type="submit">Add</button>
+      </form>
+    </div>
+  </dialog>
+  <dialog class="dlg" id="planEditDlg" aria-labelledby="planEditTitle">
+    <form id="planEditForm" novalidate>
+      <h3 id="planEditTitle" class="wrap-any"></h3>
+      <label class="field-label" for="planEditAt">Starts at</label>
+      <input id="planEditAt" class="field" type="time" step="300">
+      <label class="field-label" for="planEditMins">Minutes</label>
+      <div class="tag-row" id="planEditSizes" role="group" aria-label="How long"></div>
+      <input id="planEditMins" class="field" type="number" inputmode="numeric" min="5" max="720" step="5">
+      <label class="check-row"><input type="checkbox" id="planEditBell"> <span>🔔 Remind me when it starts</span></label>
+      <p class="dlg-msg" id="planEditMsg" role="alert"></p>
+      <div class="row plan-edit-more">
+        <button class="linkish" type="button" id="planEditRemove">Take off the plan</button>
+        <button class="btn ghost small" type="button" id="planEditFocus">⏱ Focus</button>
+      </div>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="planEditCancel">Cancel</button>
+        <button class="btn" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- A chat with Hustl AI: name and picture -->
+  <dialog class="dlg" id="aiChatDlg" aria-labelledby="aiChatTitle">
+    <form id="aiChatForm" novalidate>
+      <h3 id="aiChatTitle">New chat</h3>
+      <label class="field-label" for="aiChatName">Name</label>
+      <input id="aiChatName" class="field" type="text" maxlength="24" autocomplete="off" placeholder="e.g. Exams">
+      <div class="icon-row" id="aiChatIcons" role="group" aria-label="Picture"></div>
+      <p class="dlg-msg" id="aiChatMsg" role="alert"></p>
+      <button class="linkish danger" type="button" id="aiChatDelete" hidden>Delete this chat</button>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="aiChatCancel">Cancel</button>
+        <button class="btn" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- A shared list -->
+  <dialog class="search-dlg list-dlg" id="listDlg" aria-labelledby="listTitle">
+    <div class="cal-head">
+      <b id="listTitle"></b>
+      <button class="btn ghost small" type="button" id="listPeople">👥 People</button>
+      <button class="btn ghost small" type="button" id="listClose">Close</button>
+    </div>
+    <div class="cal-body">
+      <p class="note list-who" id="listWho"></p>
+      <p class="note" id="listOff" hidden></p>
+      <ul class="plain-list" id="listItems"></ul>
+      <p class="note" id="listNone">Nothing on it yet. Add the first line below.</p>
+      <div id="listDoneBox" hidden>
+        <h4>Ticked</h4>
+        <ul class="plain-list" id="listDone"></ul>
+        <button class="linkish" type="button" id="listClear"></button>
+      </div>
+    </div>
+    <form class="list-add" id="listAdd" autocomplete="off" novalidate>
+      <label class="sr-only" for="listText">Add a line</label>
+      <input id="listText" class="field" type="text" maxlength="200" placeholder="Add a line…" enterkeyhint="done">
+      <button class="icon-plain mic-btn" type="button" data-mic="listText" aria-label="Speak a line" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
+      <button class="btn" type="submit">Add</button>
+    </form>
+  </dialog>
+  <dialog class="dlg" id="listNewDlg" aria-labelledby="listNewTitle">
+    <form id="listNewForm" novalidate>
+      <h3 id="listNewTitle">New shared list</h3>
+      <label class="field-label" for="listName">Name</label>
+      <input id="listName" class="field" type="text" maxlength="40" autocomplete="off" placeholder="e.g. Family shopping">
+      <div class="icon-row" id="listIcons" role="group" aria-label="Picture"></div>
+      <p class="dlg-msg" id="listNewMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="listNewCancel">Cancel</button>
+        <button class="btn" type="submit" id="listNewSave">Make it</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dlg" id="listPeopleDlg" aria-labelledby="listPeopleTitle">
+    <h3 id="listPeopleTitle">People in this list</h3>
+    <ul class="plain-list" id="listPeopleList"></ul>
+    <div id="listInviteBox">
+      <span class="field-label">Invite a friend</span>
+      <div class="money-cats" id="listFriends" role="group" aria-label="Invite a friend"></div>
+      <p class="note" id="listFriendsNone">Friends who follow you back show up here.</p>
+    </div>
+    <label class="check-row"><input type="checkbox" id="listMute"> <span>Tell me when someone adds a line</span></label>
+    <p class="dlg-msg" id="listPeopleMsg" role="alert"></p>
+    <div class="row">
+      <button class="btn ghost small" type="button" id="listRename">Change name</button>
+      <button class="linkish danger" type="button" id="listLeave"></button>
+    </div>
+    <div class="row end"><button class="btn" type="button" id="listPeopleClose">Done</button></div>
+  </dialog>
+  <dialog class="dlg" id="listLineDlg" aria-label="Change a line">
+    <form id="listLineForm" novalidate>
+      <label class="field-label" for="listLineText">Line</label>
+      <input id="listLineText" class="field" type="text" maxlength="200" autocomplete="off">
+      <p class="note spaced" id="listLineInfo"></p>
+      <div class="row end">
+        <button class="linkish danger" type="button" id="listLineRemove">Remove</button>
+        <button class="btn ghost" type="button" id="listLineCancel">Cancel</button>
+        <button class="btn" type="submit">Save</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Focus timer -->
@@ -1202,21 +1395,25 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.20.0"></script>
+  <script src="config.js?v=2.21.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.20.0" defer></script>
-  <script src="sync.js?v=2.20.0" defer></script>
-  <script src="chat.js?v=2.20.0" defer></script>
-  <script src="ai.js?v=2.20.0" defer></script>
-  <script src="money.js?v=2.20.0" defer></script>
-  <script src="goals.js?v=2.20.0" defer></script>
-  <script src="split.js?v=2.20.0" defer></script>
-  <script src="account.js?v=2.20.0" defer></script>
-  <script src="summary.js?v=2.20.0" defer></script>
-  <script src="notify.js?v=2.20.0" defer></script>
-  <script src="calendar.js?v=2.20.0" defer></script>
-  <script src="focus.js?v=2.20.0" defer></script>
-  <script src="search.js?v=2.20.0" defer></script>
-  <script src="lock.js?v=2.20.0" defer></script>
+  <script src="app.js?v=2.21.0" defer></script>
+  <script src="sync.js?v=2.21.0" defer></script>
+  <script src="chat.js?v=2.21.0" defer></script>
+  <script src="ai.js?v=2.21.0" defer></script>
+  <script src="money.js?v=2.21.0" defer></script>
+  <script src="goals.js?v=2.21.0" defer></script>
+  <script src="split.js?v=2.21.0" defer></script>
+  <script src="account.js?v=2.21.0" defer></script>
+  <script src="summary.js?v=2.21.0" defer></script>
+  <script src="notify.js?v=2.21.0" defer></script>
+  <script src="calendar.js?v=2.21.0" defer></script>
+  <script src="planner.js?v=2.21.0" defer></script>
+  <script src="voice.js?v=2.21.0" defer></script>
+  <script src="lists.js?v=2.21.0" defer></script>
+  <script src="streaks.js?v=2.21.0" defer></script>
+  <script src="focus.js?v=2.21.0" defer></script>
+  <script src="search.js?v=2.21.0" defer></script>
+  <script src="lock.js?v=2.21.0" defer></script>
 </body>
 </html>

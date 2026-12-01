@@ -20,13 +20,14 @@ let subs = [
   { user_id: 'u2', endpoint: 'https://push.example/maya', p256dh: 'k', auth: 'a', tz: 'Europe/London' },
 ];
 let summaries = [];
-let messages = [], reports = [], bills = [], splits = [], advanced = 0;
+let messages = [], reports = [], bills = [], splits = [], lists = [], advanced = 0;
 const db = {
   async advanceAlarms() { advanced++; },
   async claimMessages(sender) { const m = messages.filter(x => !sender || x.sender_id === sender); messages = messages.filter(x => !m.includes(x)); return m; },
   async claimReports() { const r = reports; reports = []; return r; },
   async claimBills() { const b = bills; bills = []; return b; },
   async claimSplits() { const s = splits; splits = []; return s; },
+  async claimLists() { const s = lists; lists = []; return s; },
   async claimSummaries() { const s = summaries; summaries = []; return s; },
   async dueAlarms(nowISO) { return alarms.filter(a => !a.done_at && !a.deleted && a.due_at <= nowISO).map(a => ({ ...a })); },
   async markPushed(id, at) { alarms.find(a => a.id === id).pushed_at = at; },
@@ -105,8 +106,12 @@ ok(pushes.find(p => p.to.endsWith('/phone')).body === 'Health: ₹99.50, due tod
 splits = [{ user_id: 'u2', kind: 'new', from_name: 'Akash', note: 'Dinner', amount: '333.33', preview: true }, { user_id: 'u1', kind: 'paid', from_name: 'Maya', note: 'Dinner', amount: 333.33, preview: false }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
 ok(pushes[0].to.endsWith('/maya') && pushes[0].title === 'Akash · split a bill with you' && pushes[0].body === 'Your share: ₹333.33 for Dinner' && pushes[0].kind === 'split', 'a friend is told about their share');
 ok(pushes[1].title === 'Maya · split' && !/333|Dinner/.test(pushes[1].body), 'without the details for people who hide them');
+lists = [{ user_id: 'u2', kind: 'invite', from_name: 'Akash', list_id: 'l1', list_name: 'Shopping', icon: '🛒', n: 1, items: null, preview: true }, { user_id: 'u2', kind: 'added', from_name: 'Akash', list_id: 'l1', list_name: 'Shopping', icon: '🛒', n: 5, items: ['Milk', 'Eggs', 'x'.repeat(60)], preview: true }, { user_id: 'u2', kind: 'added', from_name: 'Akash', list_id: 'l1', list_name: 'Shopping', icon: '🛒', n: 1, items: ['Milk'], preview: false }]; pushes = []; await call({ type: 'due' }, { 'x-cron-secret': 's3cret' });
+ok(pushes.length === 3 && pushes[0].title === 'Akash · shared list' && pushes[0].body === 'Invites you to 🛒 Shopping' && pushes[0].kind === 'list', 'an invitation to a shared list');
+ok(pushes[1].title === 'Akash · 🛒 Shopping' && pushes[1].body === `Added Milk, Eggs, ${'x'.repeat(39)}… and 2 more`, 'what was added to one');
+ok(!/Milk|Shopping/.test(pushes[2].title + pushes[2].body), 'without the details for people who hide them');
 const keep = { ...db };
-for (const k of ['advanceAlarms', 'claimMessages', 'claimReports', 'claimBills', 'claimSplits']) db[k] = async () => { throw new Error('busy'); };
+for (const k of ['advanceAlarms', 'claimMessages', 'claimReports', 'claimBills', 'claimSplits', 'claimLists']) db[k] = async () => { throw new Error('busy'); };
 alarms.push({ id: 'a10', user_id: 'u2', text: 'Rings anyway', due_at: iso(-0.1), pushed_at: null, done_at: null, deleted: false });
 pushes = [];
 ok((await call({ type: 'due' }, { 'x-cron-secret': 's3cret' })).status === 200 && pushes.some(p => p.alarm === 'a10'), 'trouble with any of these never holds up reminders');

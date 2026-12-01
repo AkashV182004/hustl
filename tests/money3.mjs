@@ -187,6 +187,7 @@ fake.noMoney3 = true;
 const { page: old } = await device('old-db');
 await signIn(old, 'oldie'); await old.waitForSelector('#acctSignedIn:not([hidden])');
 await old.evaluate(async () => { const H = window.Hustl; await H.setBudget(100, { food: 50 }); await H.addGoal({ name: 'Bike', target: 10 }); const d = new Date(); d.setDate(d.getDate() + 3); await H.addRepeat({ kind: 'expense', amount: 5, category: 'bills', note: 'Once', every: 'once', starts_on: H.dayKey(d), remind: 1 }); await H.addRepeat({ kind: 'expense', amount: 6, category: 'bills', note: 'Wifi', every: 'month', starts_on: H.dayKey(d), remind: 1 }); });
+for (let i = 0; i < 40 && ![...db.money_repeats.values()].some(r => r.note === 'Wifi'); i++) await old.waitForTimeout(150);
 ok(await until(old, () => document.querySelector('#onair').dataset.state === 'synced') && [...db.money_repeats.values()].some(r => r.note === 'Wifi') && await old.evaluate(() => window.Hustl.state.goals.length === 1 && window.Hustl.state.budget.cats.food === 50), 'a database without the update: works here, and syncing isn’t stuck');
 fake.noMoney3 = false;
 

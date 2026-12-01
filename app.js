@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.20.0';
+  const APP_VERSION = '2.21.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -110,6 +110,7 @@
     budget: { monthly: 0, updated_at: null },   // monthly spending budget (0 = none); cats: { food: 5000 } per category
     goals: [],          // savings goals: { id, name, target, due_on, deleted, updated_at }
     goalMoves: [],      // money put into a goal or taken out: { id, goal_id, amount (+/-), moved_on, deleted, updated_at }
+    plans: [],          // day plans: { day: 'YYYY-MM-DD', blocks, updated_at } (planner.js)
   };
   const PRIORITY_MAX = 6;   // Top Priorities has six lines
   const NOTE_KINDS = ['notes', 'reminders'];
@@ -896,13 +897,48 @@
     return typeof r.goal_id === 'string' && isFinite(a) && a && Math.abs(a) <= MAX_AMOUNT && day ? { goal_id: r.goal_id, amount: a, moved_on: day } : null;
   }, saveGoalMoves, server);
 
-  // Reminders and spending are private to one account. When a different account signs in on this device they are put
+  /* ---------------- Day plans ---------------- */
+  // One per day, saved here first and synced as a whole (last write wins by updated_at). Blocks are described in planner.js.
+  const PLAN_MAX = 40, UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const savePlans = () => store.set('plans', state.plans);
+  const cleanBlocks = v => (Array.isArray(v) ? v : []).filter(b => b && typeof b === 'object').map(b => ({
+    id: typeof b.id === 'string' && b.id ? b.id.slice(0, 12) : shortId(), task: UUID_RE.test(b.task) ? b.task : null, text: String(b.text || '').trim().replace(/\s+/g, ' ').slice(0, 120),
+    at: Math.round(Number(b.at)), mins: Math.round(Number(b.mins)), pin: !!b.pin, bell: !!b.bell, alarm: UUID_RE.test(b.alarm) ? b.alarm : null }))
+    .filter(b => b.text && b.at >= 0 && b.mins >= 5 && b.mins <= 720 && b.at + b.mins <= 1440).sort((a, b) => a.at - b.at).slice(0, PLAN_MAX);
+  const planFor = day => { const p = state.plans.find(x => x.day === day); return p ? p.blocks.map(b => ({ ...b })) : []; };
+  const oldPlan = day => day < dayKey(addDays(new Date(), -30));
+  async function setPlan(day, blocks) {
+    if (!cleanDay(day)) return;
+    let p = state.plans.find(x => x.day === day);
+    if (!p) state.plans.push(p = { day });
+    p.blocks = cleanBlocks(blocks); p.updated_at = nowISO();
+    state.plans = state.plans.filter(x => !oldPlan(x.day));
+    await savePlans();
+    emit('plans', [p]);
+  }
+  async function mergePlans(rows = [], { server = false } = {}) {
+    let changed = false, marked = false;
+    for (const r of rows) {
+      const day = r && cleanDay(String(r.day || '').slice(0, 10));
+      if (!day || !r.updated_at || oldPlan(day)) continue;
+      const at = new Date(r.updated_at).toISOString();
+      let p = state.plans.find(x => x.day === day);
+      if (!p) { state.plans.push(p = { day, blocks: cleanBlocks(r.blocks), updated_at: at }); changed = true; }
+      else if (at > p.updated_at) { p.blocks = cleanBlocks(r.blocks); p.updated_at = at; changed = true; }
+      if (server && markSynced(p, at)) marked = true;
+    }
+    if (changed || marked) await savePlans();
+    if (changed) emit('plans-merged', null);
+    return changed;
+  }
+
+  // Reminders, spending and plans are private to one account. When a different account signs in on this device they are put
   // away under the old account (nothing is lost) and the new account starts with its own.
   async function useAccount(uid) {
     const owner = (await store.get('privateOwner', null)) || (await store.get('syncOwner', null));
     if (owner === uid) { if (!(await store.get('privateOwner', null))) await store.set('privateOwner', uid); return false; }
     if (owner) {
-      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves });
+      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans });
       const mine = await store.get('stash:' + uid, null) || {};
       state.alarms = Array.isArray(mine.alarms) ? mine.alarms : [];
       state.expenses = Array.isArray(mine.expenses) ? mine.expenses : [];
@@ -911,11 +947,12 @@
       state.budget = mine.budget && typeof mine.budget.monthly === 'number' ? mine.budget : { monthly: 0, updated_at: null };
       state.goals = Array.isArray(mine.goals) ? mine.goals : [];
       state.goalMoves = Array.isArray(mine.goalMoves) ? mine.goalMoves : [];
-      await Promise.all([saveAlarms(), saveExpenses(), saveIncomes(), saveRepeats(), saveBudget(), saveGoals(), saveGoalMoves()]);
+      state.plans = Array.isArray(mine.plans) ? mine.plans : [];
+      await Promise.all([saveAlarms(), saveExpenses(), saveIncomes(), saveRepeats(), saveBudget(), saveGoals(), saveGoalMoves(), savePlans()]);
       await learnIds();
       if (ringing) closeAlarm();
       renderAlarms(); scheduleAlarms();
-      emit('expenses-merged', null);
+      emit('expenses-merged', null); emit('plans-merged', null);
     }
     await store.set('privateOwner', uid);
     return !!owner;
@@ -1088,7 +1125,7 @@
       return;
     }
     if (q.get('chat')) { const id = q.get('chat'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'chat', id }; return; }
-    if (q.get('go') === 'splits' || q.get('go') === 'bills') { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
+    if (['splits', 'bills', 'lists'].includes(q.get('go'))) { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
     if (q.get('go') === 'reports') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'reports' }; return; }
     if (!q.get('alarm') || !['done', 'snooze'].includes(q.get('do'))) return;
     pendingAlarmAction = { id: q.get('alarm'), action: q.get('do') };
@@ -1156,6 +1193,7 @@
     if (logChanged) await saveLog();
     await rollOver();
     render();
+    emit('tasks-merged', null);
     return { tasks: changed.length, logChanged };
   }
 
@@ -1469,6 +1507,8 @@
       el.appendChild(b);
     }
     if (onTap) el.addEventListener('click', () => { onTap(); el.remove(); });
+    const top = [...document.querySelectorAll('dialog[open]')].pop();   // a pop-up covers the page: show it on top of that
+    if (top && !top.contains(els.toasts)) top.appendChild(els.toasts);
     els.toasts.appendChild(el);
     if (!sticky) setTimeout(() => el.remove(), duration);
     return el;
@@ -1516,7 +1556,7 @@
   /* ---------------- Backup ---------------- */
   function exportJSON() {
     const data = { app: 'hustl', version: 2, exported_at: nowISO(), tasks: state.tasks, log: state.log, notes: state.notes, alarms: state.alarms,
-      expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves };
+      expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `hustl-backup-${dayKey()}.json`;
@@ -1538,6 +1578,7 @@
       if (data.budget && typeof data.budget === 'object') await mergeBudget(data.budget);
       if (Array.isArray(data.goals)) await mergeGoals(data.goals);
       if (Array.isArray(data.goalMoves)) await mergeGoalMoves(data.goalMoves);
+      if (Array.isArray(data.plans)) await mergePlans(data.plans);
       if (data.notes && typeof data.notes === 'object') await mergeNotes(NOTE_KINDS.map(kind => ({ kind, ...(data.notes[kind] || {}) })));
       toast(`Imported ${r.tasks} task${r.tasks === 1 ? '' : 's'} 🎶`);
     } catch { toast("Couldn't read that backup file."); }
@@ -1640,6 +1681,7 @@
       history.pushState({ ...(history.state || {}), dlg: this.id }, '');
       this.addEventListener('close', () => {
         delete this.dataset.hist;
+        if (this.contains(els.toasts)) ([...document.querySelectorAll('dialog[open]')].pop() || document.body).appendChild(els.toasts);
         if (history.state && history.state.dlg === this.id) { ourBacks++; setTimeout(() => { ourBacks = 0; }, 600); history.back(); }
       }, { once: true });
     };
@@ -2043,12 +2085,12 @@
         if (m.data && m.data.kind === 'summary') toast(`${m.data.title}: ${String(m.data.body || '').split('\n')[0]}`, { duration: 8000 });
         if (m.data && m.data.kind === 'chat') { emit('push', m.data); return; }   // chat.js fetches it (and shows it, unless that chat is open)
         if (m.data && m.data.kind === 'report') { toast('⚑ ' + m.data.body, { duration: 8000 }); emit('push', m.data); return; }
-        if (m.data && (m.data.kind === 'bill' || m.data.kind === 'split')) { toast(`${m.data.title}: ${m.data.body}`, { duration: 8000 }); emit('push', m.data); return; }
+        if (m.data && ['bill', 'split', 'list'].includes(m.data.kind)) { toast(`${m.data.title}: ${m.data.body}`, { duration: 8000 }); emit('push', m.data); return; }
         scheduleAlarms();
         if (window.HustlSync) window.HustlSync.syncNow();
         return;
       }
-      if (['chat', 'reports', 'splits', 'bills'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
+      if (['chat', 'reports', 'splits', 'bills', 'lists'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
       if (m.type !== 'alarm' || !m.id) return;
       if (ringing === m.id) closeAlarm();
       if (m.action === 'done') await completeAlarm(m.id);
@@ -2159,6 +2201,8 @@
     const [goals, goalMoves] = await Promise.all([store.get('goals', []), store.get('goalMoves', [])]);
     state.goals = Array.isArray(goals) ? goals : [];
     state.goalMoves = Array.isArray(goalMoves) ? goalMoves : [];
+    const plans = await store.get('plans', []);
+    state.plans = (Array.isArray(plans) ? plans : []).filter(p => p && cleanDay(p.day) && Array.isArray(p.blocks) && p.updated_at && !oldPlan(p.day));
     await learnIds();
     rung = new Set(Array.isArray(rungList) ? rungList : []);
     if (settings) Object.assign(state.settings, settings);
@@ -2189,7 +2233,7 @@
     version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, completeAlarm, repeatTime, repeatText, deleteAlarm, editTask, toggleStep, moveTask, stepCount, stepDone, tagColor, cleanTag, usedTags, order, dropAlarm, chime, buzz, setFilter, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
     EXPENSE_CATS, INCOME_CATS, addMoney, changeMoney, addIncome, mergeIncomes, addRepeat, changeRepeat, stopRepeat, mergeRepeats, runRepeats, repeatDays, nextRepeat, saveIncomes, saveRepeats, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount, payRepeat, isPaid, nextDue, madeId, myTz,
-    addGoal, changeGoal, moveGoal, undoMove, goalSaved, mergeGoals, mergeGoalMoves, saveGoals, saveGoalMoves,
+    addGoal, changeGoal, moveGoal, undoMove, goalSaved, mergeGoals, mergeGoalMoves, saveGoals, saveGoalMoves, planFor, setPlan, mergePlans, savePlans,
     takeOpen: type => { const o = openLater; if (!o || o.type !== type) return null; openLater = null; return o; },
     on: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     ready: new Promise(res => addEventListener('hustl:ready', res, { once: true })),

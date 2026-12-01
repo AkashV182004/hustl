@@ -1,4 +1,4 @@
--- Hustl update 2.20 (category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.21 (day plans, shared lists, streak board; category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -1132,5 +1132,347 @@ grant execute on function public.split_delete(uuid) to authenticated;
 grant execute on function public.my_splits() to authenticated;
 revoke all on function public.claim_split_events() from public, anon, authenticated;
 grant execute on function public.claim_split_events() to service_role;
+
+-- ---------------------------------------------------------------------
+-- DAY PLANS — the day's tasks as a timed schedule (planner.js); one row per person and day, newer side wins.
+-- ---------------------------------------------------------------------
+create table if not exists public.day_plans (
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  day               date not null,
+  blocks            jsonb not null default '[]'::jsonb
+    check (case when jsonb_typeof(blocks) = 'array' then jsonb_array_length(blocks) <= 40 and char_length(blocks::text) <= 20000 else false end),
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp(),
+  primary key (user_id, day)
+);
+create index if not exists day_plans_user_changed_idx on public.day_plans (user_id, server_updated_at);
+drop trigger if exists day_plans_before_write on public.day_plans;
+create trigger day_plans_before_write before insert or update on public.day_plans
+  for each row execute function public.money_before_write();
+alter table public.day_plans enable row level security;
+drop policy if exists "day_plans: own rows" on public.day_plans;
+create policy "day_plans: own rows" on public.day_plans for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+revoke all on public.day_plans from anon;
+
+-- ---------------------------------------------------------------------
+-- SHARED LISTS — a shopping list or study group several people add to and tick. The owner invites friends (who follow
+-- each other); they join or say no. Everyone in a list sees its lines and the names in it. Only the functions below change
+-- anything; lines can be read by the people in the list (for live updates).
+-- ---------------------------------------------------------------------
+create table if not exists public.shared_lists (
+  id         uuid primary key,
+  owner_id   uuid not null references public.profiles (id) on delete cascade,
+  name       text not null check (char_length(name) between 1 and 40),
+  icon       text not null default '🛒' check (char_length(icon) between 1 and 8),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.shared_list_members (
+  list_id uuid not null references public.shared_lists (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  status  text not null check (status in ('invited', 'joined', 'out')),   -- out: said no, left or was taken out
+  muted   boolean not null default false,
+  at      timestamptz not null default now(),
+  primary key (list_id, user_id)
+);
+create table if not exists public.shared_list_items (
+  id                uuid primary key,
+  list_id           uuid not null references public.shared_lists (id) on delete cascade,
+  text              text not null check (char_length(text) between 1 and 200),
+  done_at           timestamptz,
+  done_by           uuid references public.profiles (id) on delete set null,
+  added_by          uuid references public.profiles (id) on delete set null,
+  deleted           boolean not null default false,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+-- News waiting to be sent as notifications; gone once sent.
+create table if not exists public.shared_list_events (
+  id      bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  from_id uuid not null references public.profiles (id) on delete cascade,
+  list_id uuid not null references public.shared_lists (id) on delete cascade,
+  item_id uuid references public.shared_list_items (id) on delete cascade,
+  kind    text not null check (kind in ('invite', 'added')),
+  at      timestamptz not null default now()
+);
+create index if not exists shared_lists_owner_idx on public.shared_lists (owner_id);
+create index if not exists shared_list_members_user_idx on public.shared_list_members (user_id);
+create index if not exists shared_list_items_list_idx on public.shared_list_items (list_id);
+create index if not exists shared_list_events_user_idx on public.shared_list_events (user_id);
+create index if not exists shared_list_events_list_idx on public.shared_list_events (list_id);
+alter table public.shared_lists enable row level security;
+alter table public.shared_list_members enable row level security;
+alter table public.shared_list_items enable row level security;
+alter table public.shared_list_events enable row level security;
+revoke all on public.shared_lists, public.shared_list_members, public.shared_list_items, public.shared_list_events from public, anon, authenticated;
+grant select on public.shared_list_items to authenticated;
+
+create or replace function public.in_list(p_list uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.shared_list_members m where m.list_id = p_list and m.user_id = auth.uid() and m.status = 'joined');
+$$;
+revoke all on function public.in_list(uuid) from public, anon;
+grant execute on function public.in_list(uuid) to authenticated;
+drop policy if exists "shared_list_items: read in my lists" on public.shared_list_items;
+create policy "shared_list_items: read in my lists" on public.shared_list_items for select to authenticated using (public.in_list(list_id));
+
+-- Making a list. Sending the same id again changes nothing, so a lost answer can be retried.
+create or replace function public.list_create(p_id uuid, p_name text, p_icon text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-list:' || me::text));
+  if exists (select 1 from public.shared_lists where id = p_id) then
+    if exists (select 1 from public.shared_lists where id = p_id and owner_id = me) then return; end if;
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if (select count(*) from public.shared_lists where owner_id = me) >= 20 then raise exception 'too many lists' using errcode = 'P0001'; end if;
+  insert into public.shared_lists (id, owner_id, name, icon) values (p_id, me, btrim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g')), coalesce(p_icon, '🛒'));
+  insert into public.shared_list_members (list_id, user_id, status) values (p_id, me, 'joined');
+end $$;
+
+create or replace function public.list_rename(p_id uuid, p_name text, p_icon text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  update public.shared_lists set name = btrim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g')), icon = coalesce(p_icon, icon) where id = p_id and owner_id = auth.uid();
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+end $$;
+
+create or replace function public.list_delete(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  delete from public.shared_lists where id = p_id and owner_id = auth.uid();
+end $$;
+
+-- Only the owner invites, and only friends who follow each other. Up to 20 people in a list, 60 invites a day.
+create or replace function public.list_invite(p_id uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform 1 from public.shared_lists where id = p_id and owner_id = me for update;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+  if p_person is null or p_person = me or not public.is_mutual(me, p_person) then raise exception 'not a friend' using errcode = '42501'; end if;
+  if exists (select 1 from public.shared_list_members where list_id = p_id and user_id = p_person and status <> 'out') then return; end if;
+  if exists (select 1 from public.shared_list_members where list_id = p_id and user_id = p_person and at > now() - interval '1 hour') then   -- no asking over and over
+    raise exception 'asked already' using errcode = 'P0001';
+  end if;
+  if (select count(*) from public.shared_list_members where list_id = p_id and status <> 'out') >= 20 then raise exception 'list full' using errcode = 'P0001'; end if;
+  if (select count(*) from public.shared_list_members m join public.shared_lists l on l.id = m.list_id
+      where l.owner_id = me and m.user_id <> me and m.at > now() - interval '1 day') >= 60 then raise exception 'too many invites' using errcode = 'P0001'; end if;
+  insert into public.shared_list_members (list_id, user_id, status) values (p_id, p_person, 'invited')
+  on conflict (list_id, user_id) do update set status = 'invited', muted = false, at = now();
+  insert into public.shared_list_events (user_id, from_id, list_id, kind) values (p_person, me, p_id, 'invite');
+end $$;
+
+create or replace function public.list_answer(p_id uuid, p_yes boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-list:' || me::text));
+  if not exists (select 1 from public.shared_list_members where list_id = p_id and user_id = me and status <> 'out') then raise exception 'not found' using errcode = 'P0002'; end if;
+  if p_yes is true then
+    if (select count(*) from public.shared_list_members where user_id = me and status = 'joined') >= 50 then raise exception 'too many lists' using errcode = 'P0001'; end if;
+    update public.shared_list_members set status = 'joined', at = now() where list_id = p_id and user_id = me and status = 'invited';
+  else
+    update public.shared_list_members set status = 'out', at = now() where list_id = p_id and user_id = me and status = 'invited';
+  end if;
+end $$;
+
+-- The owner takes someone out; anyone else can only take themselves out. (The owner deletes the list instead.)
+create or replace function public.list_remove(p_id uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); boss uuid;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select owner_id into boss from public.shared_lists where id = p_id;
+  if boss is null or p_person is null or p_person = boss or not (me = boss or p_person = me) then raise exception 'not allowed' using errcode = '42501'; end if;
+  update public.shared_list_members set status = 'out', at = now() where list_id = p_id and user_id = p_person and status <> 'out';
+end $$;
+
+create or replace function public.list_mute(p_id uuid, p_muted boolean)
+returns void language sql security definer set search_path = '' as $$
+  update public.shared_list_members set muted = coalesce(p_muted, false) where list_id = p_id and user_id = auth.uid() and status = 'joined';
+$$;
+
+-- Lines: [{ id, text, done, deleted, updated_at }]. The newer side wins, line by line. Who added and who ticked is worked out here.
+create or replace function public.list_save(p_list uuid, p_items jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); x jsonb; i uuid; t text; d boolean; gone boolean; u timestamptz; old public.shared_list_items;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if not public.in_list(p_list) then raise exception 'not found' using errcode = 'P0002'; end if;
+  if jsonb_typeof(p_items) is distinct from 'array' or jsonb_array_length(p_items) not between 1 and 100 then raise exception 'invalid lines' using errcode = '22023'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-list-items:' || p_list::text));
+  for x in select value from jsonb_array_elements(p_items) loop
+    i := (x ->> 'id')::uuid;
+    t := left(btrim(regexp_replace(coalesce(x ->> 'text', ''), '\s+', ' ', 'g')), 200);
+    d := coalesce((x ->> 'done')::boolean, false);
+    gone := coalesce((x ->> 'deleted')::boolean, false);
+    u := least(coalesce((x ->> 'updated_at')::timestamptz, now()), now() + interval '1 minute');   -- a phone with a wrong clock can't win for ever
+    if i is null or t = '' then raise exception 'invalid lines' using errcode = '22023'; end if;
+    select * into old from public.shared_list_items where id = i for update;
+    if found then
+      if old.list_id <> p_list then raise exception 'not allowed' using errcode = '42501'; end if;
+      continue when u <= old.updated_at;
+      update public.shared_list_items set text = t, deleted = gone, updated_at = u, server_updated_at = clock_timestamp(),
+        done_at = case when not d then null else coalesce(old.done_at, now()) end,
+        done_by = case when not d then null when old.done_at is null then me else old.done_by end
+      where id = i;
+    else
+      continue when gone;
+      if (select count(*) from public.shared_list_items where list_id = p_list and not deleted) >= 300 then raise exception 'list full' using errcode = 'P0001'; end if;
+      delete from public.shared_list_items where list_id = p_list and deleted and server_updated_at < now() - interval '30 days';
+      insert into public.shared_list_items (id, list_id, text, done_at, done_by, added_by, updated_at)
+      values (i, p_list, t, case when d then now() end, case when d then me end, me, u);
+      insert into public.shared_list_events (user_id, from_id, list_id, item_id, kind)
+      select m.user_id, me, p_list, i, 'added' from public.shared_list_members m
+      where m.list_id = p_list and m.user_id <> me and m.status = 'joined' and not m.muted and not d;
+    end if;
+  end loop;
+end $$;
+
+-- My lists with their people and lines, and the invitations I have (those show only the name and who asks).
+create or replace function public.my_lists()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(z.j order by z.created_at), '[]'::jsonb) from (
+    select l.created_at, case when m.status = 'invited' then
+      jsonb_build_object('id', l.id, 'name', l.name, 'icon', l.icon, 'status', 'invited', 'owner', jsonb_build_object('id', l.owner_id, 'name', o.display_name))
+    else
+      jsonb_build_object('id', l.id, 'name', l.name, 'icon', l.icon, 'status', 'joined', 'muted', m.muted, 'mine', l.owner_id = auth.uid(), 'owner', jsonb_build_object('id', l.owner_id, 'name', o.display_name),
+        'people', (select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.display_name, 'status', q.status) order by (p.id = l.owner_id) desc, p.display_name)
+                   from public.shared_list_members q join public.profiles p on p.id = q.user_id where q.list_id = l.id and q.status <> 'out'),
+        'items', (select coalesce(jsonb_agg(jsonb_build_object('id', i.id, 'text', i.text, 'done_at', i.done_at, 'done_by', i.done_by, 'added_by', i.added_by, 'created_at', i.created_at, 'updated_at', i.updated_at) order by i.created_at), '[]'::jsonb)
+                  from public.shared_list_items i where i.list_id = l.id and not i.deleted))
+    end as j
+    from public.shared_list_members m join public.shared_lists l on l.id = m.list_id join public.profiles o on o.id = l.owner_id
+    where m.user_id = auth.uid() and (m.status = 'joined' or m.status = 'invited' and not public.is_blocked(auth.uid(), l.owner_id))
+    limit 80
+  ) z;
+$$;
+
+-- Blocking someone takes each out of the other's lists.
+create or replace function public.lists_after_block()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  update public.shared_list_members m set status = 'out', at = now() from public.shared_lists l
+  where l.id = m.list_id and m.status <> 'out' and ((l.owner_id = new.blocker_id and m.user_id = new.blocked_id) or (l.owner_id = new.blocked_id and m.user_id = new.blocker_id));
+  return new;
+end $$;
+revoke all on function public.lists_after_block() from public, anon, authenticated;
+drop trigger if exists blocks_leave_lists on public.blocks;
+create trigger blocks_leave_lists after insert on public.blocks for each row execute function public.lists_after_block();
+
+-- Server only: list news to send (under the same switch as chat notifications). Invitations at once; added lines once the
+-- person has stopped adding for a moment, as one notification.
+create or replace function public.claim_list_events()
+returns table (user_id uuid, kind text, from_name text, list_id uuid, list_name text, icon text, n integer, items text[], preview boolean)
+language sql security definer set search_path = '' as $$
+  with ready as (
+    select e.user_id, e.from_id, e.list_id, e.kind from public.shared_list_events e group by e.user_id, e.from_id, e.list_id, e.kind
+    having e.kind = 'invite' or max(e.at) < now() - interval '40 seconds' or min(e.at) < now() - interval '5 minutes'
+  ), gone as (
+    delete from public.shared_list_events e using ready r
+    where e.user_id = r.user_id and e.from_id = r.from_id and e.list_id = r.list_id and e.kind = r.kind returning e.*
+  )
+  select g.user_id, g.kind, p.display_name, l.id, l.name, l.icon, count(*)::integer, (array_agg(i.text order by g.id) filter (where i.text is not null))[1:3], coalesce(bool_and(s.preview), true)
+  from gone g join public.profiles p on p.id = g.from_id join public.shared_lists l on l.id = g.list_id
+  join public.shared_list_members m on m.list_id = g.list_id and m.user_id = g.user_id
+  left join public.shared_list_items i on i.id = g.item_id
+  left join public.notify_prefs s on s.user_id = g.user_id
+  where g.at > now() - interval '1 hour' and coalesce(s.chat, true) and not m.muted and not public.is_blocked(g.user_id, g.from_id)
+    and case when g.kind = 'invite' then m.status = 'invited' else m.status = 'joined' and i.id is not null and not i.deleted and i.done_at is null end
+  group by g.user_id, g.kind, p.display_name, l.id, l.name, l.icon;
+$$;
+revoke all on function public.list_create(uuid, text, text) from public, anon;
+revoke all on function public.list_rename(uuid, text, text) from public, anon;
+revoke all on function public.list_delete(uuid) from public, anon;
+revoke all on function public.list_invite(uuid, uuid) from public, anon;
+revoke all on function public.list_answer(uuid, boolean) from public, anon;
+revoke all on function public.list_remove(uuid, uuid) from public, anon;
+revoke all on function public.list_mute(uuid, boolean) from public, anon;
+revoke all on function public.list_save(uuid, jsonb) from public, anon;
+revoke all on function public.my_lists() from public, anon;
+grant execute on function public.list_create(uuid, text, text) to authenticated;
+grant execute on function public.list_rename(uuid, text, text) to authenticated;
+grant execute on function public.list_delete(uuid) to authenticated;
+grant execute on function public.list_invite(uuid, uuid) to authenticated;
+grant execute on function public.list_answer(uuid, boolean) to authenticated;
+grant execute on function public.list_remove(uuid, uuid) to authenticated;
+grant execute on function public.list_mute(uuid, boolean) to authenticated;
+grant execute on function public.list_save(uuid, jsonb) to authenticated;
+grant execute on function public.my_lists() to authenticated;
+revoke all on function public.claim_list_events() from public, anon, authenticated;
+grant execute on function public.claim_list_events() to service_role;
+
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'day_plans') then
+    alter publication supabase_realtime add table public.day_plans;
+  end if;
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'shared_list_items') then
+    alter publication supabase_realtime add table public.shared_list_items;
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- STREAK BOARD — friends who chose to share their streak see each other's. Off until switched on; whoever doesn't share
+-- sees nobody. Only numbers (streak, best, active days this week, whether today is done), never the tasks.
+-- ---------------------------------------------------------------------
+create table if not exists public.streak_share (
+  user_id    uuid primary key references public.profiles (id) on delete cascade,
+  share      boolean not null default false,
+  tz         text not null default 'UTC' check (char_length(tz) between 1 and 64),
+  updated_at timestamptz not null default now()
+);
+alter table public.streak_share enable row level security;
+revoke all on public.streak_share from public, anon, authenticated;
+
+create or replace function public.streak_save(p_on boolean, p_tz text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare z text := coalesce(p_tz, '');
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  if not exists (select 1 from pg_catalog.pg_timezone_names n where n.name = z) then z := 'UTC'; end if;
+  insert into public.streak_share (user_id, share, tz) values (auth.uid(), coalesce(p_on, false), z)
+  on conflict (user_id) do update set share = excluded.share, tz = excluded.tz, updated_at = now();
+end $$;
+
+-- Days in a row with something ticked off, up to today there (yesterday still counts: today isn't over), as in the app.
+create or replace function public.streak_of(p_user uuid, p_today date)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  with days as (select c.day, c.day - (row_number() over (order by c.day))::integer as run from public.completion_log c where c.user_id = p_user and c.count > 0 and c.day <= p_today),
+  runs as (select max(day) as last, count(*)::integer as n from days group by run)
+  select jsonb_build_object('streak', coalesce((select n from runs where last >= p_today - 1), 0), 'best', coalesce((select max(n) from runs), 0),
+    'today', exists (select 1 from days where day = p_today), 'week', (select count(*)::integer from days where day > p_today - 7));
+$$;
+
+create or replace function public.streak_board()
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare me uuid := auth.uid(); on_ boolean;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select s.share into on_ from public.streak_share s where s.user_id = me;
+  if on_ is not true then
+    return jsonb_build_object('share', false, 'people', '[]'::jsonb,
+      'friends', (select count(*) from public.streak_share s where s.share and s.user_id <> me and public.is_mutual(me, s.user_id)));
+  end if;
+  return jsonb_build_object('share', true, 'people', coalesce((
+    select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.display_name, 'mine', p.id = me) || public.streak_of(p.id, (now() at time zone s.tz)::date))
+    from public.streak_share s join public.profiles p on p.id = s.user_id
+    where s.share and (s.user_id = me or public.is_mutual(me, s.user_id))), '[]'::jsonb));
+end $$;
+revoke all on function public.streak_of(uuid, date) from public, anon, authenticated;
+revoke all on function public.streak_save(boolean, text) from public, anon;
+revoke all on function public.streak_board() from public, anon;
+grant execute on function public.streak_save(boolean, text) to authenticated;
+grant execute on function public.streak_board() to authenticated;
 
 notify pgrst, 'reload schema';

@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -148,6 +148,57 @@ export function createFakeServer() {
         h.status = a.p_status;
         return { data: a.p_status };
       }
+      if (!api.no221 && (p.fn.startsWith('list_') || p.fn === 'my_lists')) {   // rules checked for real in tests/sql.mjs
+        const a = p.args, name = id => db.profiles.get(id).display_name, l = db.lists.find(x => x.id === (a.p_id || a.p_list)), me = l && l.members.find(m => m.id === uid && m.status !== 'out'), no = m => ({ error: { code: 'P0001', message: m } });
+        (api.listCalls ||= []).push({ uid, fn: p.fn, args: a });
+        if (p.fn === 'my_lists') {
+          return { data: db.lists.map(x => ({ x, m: x.members.find(m => m.id === uid && m.status !== 'out') })).filter(({ x, m }) => m && !(m.status === 'invited' && isBlocked(uid, x.owner))).map(({ x, m }) => (m.status === 'invited'
+            ? { id: x.id, name: x.name, icon: x.icon, status: 'invited', owner: { id: x.owner, name: name(x.owner) } }
+            : { id: x.id, name: x.name, icon: x.icon, status: 'joined', muted: m.muted, mine: x.owner === uid, owner: { id: x.owner, name: name(x.owner) },
+              people: x.members.filter(q => q.status !== 'out').map(q => ({ id: q.id, name: name(q.id), status: q.status })), items: x.items.filter(i => !i.deleted).map(i => ({ ...i, done_at: pg(i.done_at), updated_at: pg(i.updated_at), created_at: pg(i.created_at) })) })) };
+        }
+        if (p.fn === 'list_create') { if (!l) db.lists.push({ id: a.p_id, owner: uid, name: a.p_name, icon: a.p_icon, members: [{ id: uid, status: 'joined', muted: false }], items: [] }); return { data: null }; }
+        if (!l || !me) return no('not found');
+        if (p.fn === 'list_rename') { if (l.owner !== uid) return no('not found'); l.name = a.p_name; l.icon = a.p_icon; return { data: null }; }
+        if (p.fn === 'list_delete') { if (l.owner === uid) db.lists = db.lists.filter(x => x !== l); return { data: null }; }
+        if (p.fn === 'list_invite') {
+          if (l.owner !== uid) return no('not found');
+          if (!mutual(uid, a.p_person)) return no('not a friend');
+          const q = l.members.find(m => m.id === a.p_person);
+          if (q && q.status !== 'out') return { data: null };
+          if (q && Date.now() - q.at < 3600e3) return no('asked already');
+          if (q) Object.assign(q, { status: 'invited', at: Date.now() }); else l.members.push({ id: a.p_person, status: 'invited', muted: false, at: Date.now() });
+          return { data: null };
+        }
+        if (p.fn === 'list_answer') { Object.assign(me, { status: a.p_yes ? 'joined' : 'out', at: Date.now() }); return { data: null }; }
+        if (p.fn === 'list_remove') {
+          const q = l.members.find(m => m.id === a.p_person);
+          if (!q || a.p_person === l.owner || !(l.owner === uid || a.p_person === uid)) return no('not allowed');
+          Object.assign(q, { status: 'out', at: Date.now() }); return { data: null };
+        }
+        if (p.fn === 'list_mute') { me.muted = !!a.p_muted; return { data: null }; }
+        if (p.fn === 'list_save') {
+          if (me.status !== 'joined') return no('not found');
+          for (const x of a.p_items) {
+            let i = l.items.find(y => y.id === x.id);
+            if (i && x.updated_at <= i.updated_at) continue;
+            if (!i) { if (x.deleted) continue; i = { id: x.id, done_at: null, done_by: null, added_by: uid, created_at: tick() }; l.items.push(i); }
+            Object.assign(i, { text: x.text, deleted: !!x.deleted, updated_at: x.updated_at, done_by: !x.done ? null : i.done_at ? i.done_by : uid, done_at: !x.done ? null : i.done_at || tick() });
+            emit('shared_list_items', 'UPDATE', { ...i, list_id: l.id, done_at: pg(i.done_at), updated_at: pg(i.updated_at), created_at: pg(i.created_at) });
+          }
+          return { data: null };
+        }
+      }
+      if (!api.no221 && p.fn === 'streak_save') { db.streak_share.set(uid, { share: !!p.args.p_on, tz: p.args.p_tz }); return { data: null }; }
+      if (!api.no221 && p.fn === 'streak_board') {
+        const on = id => !!(db.streak_share.get(id) || {}).share;
+        const others = [...db.profiles.keys()].filter(id => id !== uid && on(id) && mutual(uid, id));
+        if (!on(uid)) return { data: { share: false, people: [], friends: others.length } };
+        const one = id => { const days = [...db.log.values()].filter(r => r.user_id === id && r.count > 0).map(r => r.day).sort(), key = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, back = n => { const d = new Date(); d.setDate(d.getDate() - n); return key(d); };
+          let streak = 0, n = days.includes(back(0)) ? 0 : 1; while (days.includes(back(n))) { streak++; n++; }
+          return { id, name: db.profiles.get(id).display_name, mine: id === uid, streak, best: Math.max(streak, (api.bests || {})[id] || 0), today: days.includes(back(0)), week: days.filter(d => d > back(7)).length }; };
+        return { data: { share: true, people: [uid, ...others].map(one) } };
+      }
       if (p.fn === 'my_expired_media') {
         return { data: [...db.files.entries()].filter(([name, f]) => name.split('/')[0] === uid && Date.parse(f.created_at) < Date.now() - WEEK).map(([name]) => name) };
       }
@@ -257,6 +308,19 @@ export function createFakeServer() {
         }
         return { data: null };
       }
+    }
+    if (table === 'day_plans') {
+      if (api.oldSchema || api.no221) return { error: { code: 'PGRST205', message: "Could not find the table 'public.day_plans' in the schema cache" } };
+      if (p.op === 'select') return { data: changed(table, [...db.day_plans.values()].filter(r => r.user_id === uid), p).map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
+      for (const r of [].concat(p.rows)) {
+        const k = r.user_id + r.day, ex = db.day_plans.get(k);
+        if (r.user_id !== uid) return rls;
+        if (!Array.isArray(r.blocks) || r.blocks.length > 40 || JSON.stringify(r.blocks).length > 20000) return { error: { code: '23514', message: 'check constraint' } };
+        if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
+        db.day_plans.set(k, { ...r, server_updated_at: tick() });
+        emit(table, 'UPDATE', db.day_plans.get(k));
+      }
+      return { data: null };
     }
     if (table === 'money_goals' || table === 'money_goal_moves') {
       if (api.oldSchema || api.noMoney3) return { error: { code: 'PGRST205', message: `Could not find the table 'public.${table}' in the schema cache` } };

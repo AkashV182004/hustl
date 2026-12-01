@@ -3,7 +3,7 @@
 //   POST {"type":"due"}    — from the database's schedule (every 30 s), with the x-cron-secret header:
 //                            push every reminder that has just come due to all of its owner's devices,
 //                            the morning summaries whose time has come, new chat messages, report alerts,
-//                            bills coming up and split news.
+//                            bills coming up, split news and shared list news.
 //   POST {"type":"added", "alarm_id", "endpoint"} — from the app, signed in: tell the owner's other devices
 //                            that a reminder was added (the device that added it is left out).
 //
@@ -11,7 +11,7 @@
 //                            (the 30-second run is the backstop).
 //
 // ctx = { db, send(subscription, message), env: { CRON_SECRET }, now() }
-// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
+// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimLists(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
 //         userFromToken(jwt), alarmFor(id, userId) }
 
 export const CORS = {
@@ -136,6 +136,18 @@ export async function sendSplits(ctx) {
   return sent;
 }
 
+export function listMessage(e) {
+  const name = `${e.icon} ${e.list_name}`, some = (e.items || []).map(t => (String(t).length > 40 ? String(t).slice(0, 39) + '…' : t));
+  const body = !e.preview ? 'Open Hustl to see it.' : e.kind === 'invite' ? `Invites you to ${name}`
+    : `Added ${some.join(', ')}${e.n > some.length ? ` and ${e.n - some.length} more` : ''}`;
+  return { kind: 'list', title: e.kind === 'invite' ? `${e.from_name} · shared list` : `${e.from_name} · ${e.preview ? name : 'shared list'}`, body, tag: 'list-' + e.list_id };
+}
+export async function sendLists(ctx) {
+  let sent = 0;
+  for (const e of await ctx.db.claimLists()) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(e.user_id), listMessage(e));
+  return sent;
+}
+
 export async function handle(req, ctx) {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
@@ -152,6 +164,7 @@ export async function handle(req, ctx) {
     out.reports = await extra('reports', () => sendReportAlerts(ctx));
     out.bills = await extra('bills', () => sendBills(ctx));
     out.splits = await extra('splits', () => sendSplits(ctx));
+    out.lists = await extra('lists', () => sendLists(ctx));
     return json(out);
   }
 

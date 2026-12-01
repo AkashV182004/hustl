@@ -4,6 +4,7 @@
    Photos: the camera button opens a live camera (capture, then "Ask about it" or "Search it") or the gallery; the
    photo is shrunk on the device and sent with the next message for Gemini to look at. Only a small copy is kept
    in the chat on this device. "Search it" asks Hustl AI what it is; it answers and gives a Google search button.
+   Separate chats (General, Study, Work, Personal and your own): each has its own conversation, kept on this device.
    Needs a connection and a signed-in account (for the daily message limit). */
 (() => {
   'use strict';
@@ -12,11 +13,15 @@
   const KEEP = 60;   // messages kept on the device
 
   let H = null, session = null;
-  let log = [];      // [{ role: 'user' | 'model', text, photo?: dataURL, cards?: [{ ok, label }], error?, at }]
+  let log = [];      // the chat on screen: [{ role: 'user' | 'model', text, photo?: dataURL, cards?: [{ ok, label }], error?, at }]
+  const FIRST = [{ id: 'main', name: 'General', icon: '💬' }, { id: 'study', name: 'Study', icon: '📚' }, { id: 'work', name: 'Work', icon: '💼' }, { id: 'personal', name: 'Personal', icon: '🌿' }];
+  const ICONS = ['💬', '📚', '💼', '🌿', '🏠', '💪', '🍳', '✈️', '💡', '🎨', '🎮', '❤️'], CHAT_MAX = 12, NAME_MAX = 24;
+  let chats = FIRST.map(c => ({ ...c })), current = 'main';
+  const logs = new Map();   // chat id → its messages
   let age = 'unknown';      // 'adult' | 'minor' | 'ask' | 'unknown' (not checked yet, or a server without the check: it decides)
   let shareMoney = false;   // may Hustl AI see Money? Off until this account allows it on this device
   let photo = null;  // the photo waiting to be sent: { data: base64 JPEG, thumb: small dataURL }
-  let busy = false;
+  let busy = false, waiting = null;   // waiting: the chat an answer is coming to
 
   const els = {
     screen: $('#screen-ai'), log: $('#aiLog'), form: $('#aiForm'), text: $('#aiText'), send: $('#aiSend'),
@@ -28,14 +33,111 @@
     lens: $('#lensDlg'), lensVideo: $('#lensVideo'), lensShot: $('#lensShot'), lensMsg: $('#lensMsg'), lensClose: $('#lensClose'),
     lensFlip: $('#lensFlip'), lensLive: $('#lensLive'), lensAfter: $('#lensAfter'), lensGallery: $('#lensGallery'), lensSnap: $('#lensSnap'),
     age: $('#aiAge'), ageForm: $('#aiAgeForm'), ageMonth: $('#aiAgeMonth'), ageYear: $('#aiAgeYear'), ageMsg: $('#aiAgeMsg'), ageNo: $('#aiAgeNo'),
+    chats: $('#aiChats'), chatDlg: $('#aiChatDlg'), chatForm: $('#aiChatForm'), chatTitle: $('#aiChatTitle'), chatName: $('#aiChatName'), chatIcons: $('#aiChatIcons'), chatMsg: $('#aiChatMsg'), chatDelete: $('#aiChatDelete'), chatCancel: $('#aiChatCancel'),
     sharePanel: $('#aiSharePanel'), share: $('#aiShareMoney'),
     lensRetake: $('#lensRetake'), lensAsk: $('#lensAsk'), lensSearch: $('#lensSearch'),
   };
 
   /* ---------------- Saved conversation ---------------- */
-  const key = () => 'ai:' + (session ? session.user.id : 'none');
-  async function load() { log = session ? (await H.store.get(key(), [])) || [] : []; render(); }
-  const save = () => session && Promise.resolve(H.store.set(key(), log.slice(-KEEP))).catch(e => console.warn('Hustl AI chat not saved:', e && e.message));
+  const key = (uid, id) => 'ai:' + uid + (id === 'main' ? '' : ':' + id);   // (General keeps the name from before there were several)
+  const cleanChats = v => {
+    const seen = new Set(), list = (Array.isArray(v) ? v : []).filter(c => c && /^[a-z0-9-]{1,40}$/.test(c.id) && String(c.name || '').trim() && !seen.has(c.id) && seen.add(c.id))
+      .slice(0, CHAT_MAX).map(c => ({ id: c.id, name: String(c.name).trim().slice(0, NAME_MAX), icon: ICONS.includes(c.icon) ? c.icon : '💬' }));
+    return list.some(c => c.id === 'main') ? list : [{ ...FIRST[0] }, ...list].slice(0, CHAT_MAX);
+  };
+  async function load() {
+    const uid = session && session.user.id, got = new Map();
+    let list = FIRST.map(c => ({ ...c })), cur = 'main';
+    if (uid) {
+      const s = await H.store.get('aiChats:' + uid, null);
+      if (s) { list = cleanChats(s.list); cur = list.some(c => c.id === s.current) ? s.current : 'main'; }
+      for (const c of list) { const l = await H.store.get(key(uid, c.id), []); got.set(c.id, Array.isArray(l) ? l : []); }
+      if (!session || session.user.id !== uid) return;   // signed out meanwhile
+    }
+    chats = list; current = cur;
+    logs.clear(); got.forEach((l, id) => logs.set(id, l));
+    if (!logs.has(current)) logs.set(current, []);
+    log = logs.get(current);
+    render();
+  }
+  const warn = e => console.warn('Hustl AI chat not saved:', e && e.message);
+  const save = (id = current) => session && Promise.resolve(H.store.set(key(session.user.id, id), (logs.get(id) || []).slice(-KEEP))).catch(warn);
+  const saveChats = () => session && Promise.resolve(H.store.set('aiChats:' + session.user.id, { list: chats, current })).catch(warn);
+  const chat = () => chats.find(c => c.id === current) || chats[0];
+  async function pickChat(id) {
+    if (!chats.some(c => c.id === id)) return;
+    current = id;
+    if (!logs.has(id)) logs.set(id, []);
+    log = logs.get(id);
+    photo = null; showAttach();
+    render({ scroll: true });
+    await saveChats();
+  }
+  let editing = null, icon = '💬';   // the chat being renamed, or null for a new one
+  function drawIcons() {
+    els.chatIcons.replaceChildren(...ICONS.map(i => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'chat-icon'; b.textContent = i; b.setAttribute('aria-label', 'Picture ' + i); b.setAttribute('aria-pressed', String(i === icon));
+      b.addEventListener('click', () => { icon = i; drawIcons(); });
+      return b;
+    }));
+  }
+  function openChatDlg(c) {
+    if (!c && chats.length >= CHAT_MAX) return H.toast(`You can have up to ${CHAT_MAX} chats.`);
+    editing = c ? c.id : null; icon = c ? c.icon : '💡';
+    els.chatTitle.textContent = c ? 'Change chat' : 'New chat';
+    els.chatName.value = c ? c.name : ''; els.chatMsg.textContent = '';
+    els.chatDelete.hidden = !c || c.id === 'main';
+    drawIcons();
+    els.chatDlg.showModal();
+    els.chatName.focus();
+  }
+  async function saveChatDlg() {
+    const name = els.chatName.value.trim().replace(/\s+/g, ' ').slice(0, NAME_MAX);
+    if (!name) { els.chatMsg.textContent = 'Give it a name.'; return; }
+    if (chats.some(c => c.id !== editing && c.name.toLowerCase() === name.toLowerCase())) { els.chatMsg.textContent = 'You already have a chat with that name.'; return; }
+    els.chatDlg.close();
+    if (editing) { const c = chats.find(x => x.id === editing); if (c) { c.name = name; c.icon = icon; } await saveChats(); render(); return; }
+    const c = { id: H.uuid().slice(0, 8), name, icon };
+    chats.push(c); logs.set(c.id, []);
+    await pickChat(c.id);
+  }
+  async function deleteChat() {
+    const c = chats.find(x => x.id === editing);
+    if (!c || c.id === 'main') return;
+    els.chatDlg.close();
+    const n = (logs.get(c.id) || []).length;
+    if (n && !(await window.HustlChat.confirm(`Delete the “${c.name}” chat and its ${n} ${n === 1 ? 'message' : 'messages'} from this device? It can’t be undone.`, 'Delete'))) return;
+    chats = chats.filter(x => x.id !== c.id); logs.delete(c.id);
+    if (session) await H.store.set(key(session.user.id, c.id), []);
+    if (current === c.id) await pickChat('main'); else { await saveChats(); render(); }
+    H.toast(`“${c.name}” deleted`);
+  }
+  function drawChats() {
+    const make = (text, label, on, fn, cls = '') => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'chip ai-chat-tab ' + cls; b.textContent = text;
+      if (label) b.setAttribute('aria-label', label);
+      if (on !== null) b.setAttribute('aria-pressed', String(on));
+      b.addEventListener('click', fn);
+      return b;
+    };
+    els.chats.replaceChildren(...chats.map(c => { const b = make(`${c.icon} ${c.name}`, null, c.id === current, () => pickChat(c.id)); b.dataset.chat = c.id; return b; }),
+      make('＋ New', 'New chat', null, () => openChatDlg(null), 'new'), make('✎', `Rename or delete ${chat().name}`, null, () => openChatDlg(chat()), 'edit'));
+    const on = els.chats.querySelector('[aria-pressed="true"]');
+    if (on) els.chats.scrollLeft = Math.max(0, on.offsetLeft - els.chats.offsetLeft - 60);
+  }
+  const SAY = {
+    study: [['💡 Explain something simply', 'Explain this simply: '], ['❓ Quiz me', 'Quiz me on '], ['📅 Make a study plan', 'Make me a study plan for '], ['✍️ Break a topic into steps', 'Break this into small study steps: ']],
+    work: [['✉️ Write a short email', 'Write a short, polite email: '], ['📋 Plan my work day', 'Plan my work tasks for today.'], ['🧩 Break a job into steps', 'Break this job into steps: '], ['🎯 What should I do first?', 'Looking at my list, what should I do first and why?']],
+    personal: [['🍳 What can I cook?', 'What can I cook with '], ['🌙 Plan a calm evening', 'Help me plan a calm evening.'], ['🎁 Gift ideas', 'Give me gift ideas for '], ['💪 A small habit', 'Suggest one small daily habit for me.']],
+  };
+  let firstSay = [];
+  // Suggestions for an empty chat. One that ends with a space is put in the box to finish.
+  function drawSay() {
+    if (!firstSay.length) firstSay = [...els.suggest.children];
+    els.suggest.replaceChildren(...(SAY[current] ? SAY[current].map(([t, say]) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.textContent = t; b.dataset.say = say; return b; }) : firstSay));
+  }
 
   /* ---------------- What the assistant sees ---------------- */
   // Local time with the UTC offset, e.g. 2026-11-06T10:00:00+05:30 — so "at 6 pm" means 6 pm here.
@@ -51,7 +153,8 @@
     const dayAgo = Date.now() - 864e5;
     const reminders = H.state.alarms.filter(a => !a.deleted && (!a.done_at || Date.parse(a.done_at) > dayAgo))
       .map(a => ({ id: a.id, text: a.text, due_at: localISO(new Date(a.due_at)), done: !!a.done_at, ...(a.repeat ? { repeats: H.repeatText(a) } : {}) }));
-    return { now: localISO(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders, money: shareMoney ? moneyContext() : null, money_shared: shareMoney };
+    const plan = window.HustlPlanner ? window.HustlPlanner.context() : [];
+    return { now: localISO(), ...(current === 'main' ? {} : { chat: chat().name }), ...(plan.length ? { plan } : {}), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks, reminders, money: shareMoney ? moneyContext() : null, money_shared: shareMoney };
   }
   // Totals for this month and the two before, the budget, repeats and the latest entries.
   function moneyContext() {
@@ -150,6 +253,7 @@
       await H.changeMoney('expense', e.id, { deleted: true });
       return { ok: true, label: `🗑 Removed: ${window.HustlMoney.rupees(e.amount)} · ${e.note || window.HustlMoney.label(e.category)[1]}` };
     }
+    if (name === 'plan_day') return window.HustlPlanner ? window.HustlPlanner.fromAi(args) : { ok: false, label: 'Couldn’t make that plan' };
     if (name === 'search_web') {
       const q = String(args.query || '').trim().replace(/\s+/g, ' ').slice(0, 120);
       return q ? { ok: true, label: `🔍 Search Google: ${q}`, search: q } : { ok: false, label: 'Couldn’t make a search for that' };
@@ -302,8 +406,9 @@
     if (!navigator.onLine) return H.toast('Hustl AI needs an internet connection.');
     if (textIn == null) { els.text.value = ''; grow(); }
     if (pic) { photo = null; showAttach(); }
+    const mine = current;   // the answer goes to this chat, even if another one is opened meanwhile
     log.push({ role: 'user', text, ...(pic ? { photo: pic.thumb } : {}), at: new Date().toISOString() });
-    busy = true; render({ scroll: true });
+    busy = true; waiting = mine; render({ scroll: true });
     let reply;
     try {
       const res = await fetch(cfg.SUPABASE_URL + '/functions/v1/ai', {
@@ -325,10 +430,10 @@
       reply = { role: 'model', error: true, text: 'Couldn’t reach Hustl AI. Check your connection and try again.' };
     }
     reply.at = new Date().toISOString();
-    log.push(reply);
     busy = false;
-    await save();
-    render({ scroll: true });
+    if (chats.some(c => c.id === mine)) { if (!logs.has(mine)) logs.set(mine, []); logs.get(mine).push(reply); await save(mine); }
+    waiting = null;
+    render({ scroll: mine === current });
   }
 
   /* ---------------- Drawing ---------------- */
@@ -376,6 +481,12 @@
         b.addEventListener('click', async () => { await H.changeMoney(c.undo.kind, c.undo.id, { deleted: true }); render(); H.toast('Removed from Money'); });
         card.appendChild(b);
       }
+      if (c.ok && c.plan) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'ai-undo'; b.textContent = 'Open the plan';
+        b.addEventListener('click', () => window.HustlPlanner && window.HustlPlanner.open(c.plan));
+        card.appendChild(b);
+      }
       li.appendChild(card);
     }
     return li;
@@ -389,16 +500,18 @@
     els.chat.hidden = !signedIn || gate;
     els.offline.hidden = navigator.onLine;
     if (!signedIn) return;
+    drawChats(); drawSay();
     const items = log.map(bubble);
     if (!log.length) {
       const hi = document.createElement('li');
       hi.className = 'ai-msg bot hello';
       const p = document.createElement('p');
-      p.textContent = 'Hi! I’m Hustl AI. I can plan your day, add tasks and daily tasks, set reminders with alarms, and tick things off. Tap 📷 to show me a photo. What do you need?';
+      p.textContent = current === 'main' ? 'Hi! I’m Hustl AI. I can plan your day, add tasks and daily tasks, set reminders with alarms, and tick things off. Tap 📷 to show me a photo. What do you need?'
+        : `This is your ${chat().name} chat. It keeps its own conversation, apart from the others. What do you need?`;
       hi.appendChild(p);
       items.push(hi);
     }
-    if (busy) {
+    if (busy && waiting === current) {
       const t = document.createElement('li');
       t.className = 'ai-msg bot typing';
       t.setAttribute('aria-label', 'Hustl AI is thinking');
@@ -471,8 +584,11 @@
     els.text.addEventListener('keydown', e => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); send(); }
     });
-    els.suggest.addEventListener('click', e => { const b = e.target.closest('[data-say]'); if (b) send(b.dataset.say); });
-    els.clear.addEventListener('click', async () => { log = []; await save(); render(); H.toast('Chat cleared'); });
+    els.suggest.addEventListener('click', e => { const b = e.target.closest('[data-say]'); if (!b) return; if (/ $/.test(b.dataset.say)) { els.text.value = b.dataset.say; grow(); els.text.focus(); els.text.setSelectionRange(els.text.value.length, els.text.value.length); } else send(b.dataset.say); });
+    els.clear.addEventListener('click', async () => { log = []; logs.set(current, log); await save(); render(); H.toast(`${chat().name} chat cleared`); });
+    els.chatForm.addEventListener('submit', e => { e.preventDefault(); saveChatDlg(); });
+    els.chatCancel.addEventListener('click', () => els.chatDlg.close());
+    els.chatDelete.addEventListener('click', deleteChat);
     // Phones offer "Take photo" or the gallery here; computers open a file picker.
     els.camera.setAttribute('aria-haspopup', 'menu');
     els.camera.addEventListener('click', e => {
@@ -519,6 +635,6 @@
     await onAuth(window.HustlSync && window.HustlSync.session);
   }
 
-  window.HustlAI = { send, usePhoto, openLens, scanBill, get log() { return log; }, get photo() { return photo; } };
+  window.HustlAI = { send, usePhoto, openLens, scanBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
   init();
 })();

@@ -49,7 +49,7 @@
         if (p) out.push({ group: 'Chats', icon: '💬', text: m.body, sub: `${m.sender_id === me.id ? 'You to ' : ''}${p.display_name} · ${shortDate(new Date(m.created_at))}`, at: m.created_at, go: async () => { await H.openScreen('chats'); chat.open(p.id); } });
       }
     }
-    for (const m of (window.HustlSync && window.HustlSync.session && window.HustlAI && window.HustlAI.log) || []) if (m.text && !m.error) out.push({ group: 'Hustl AI', icon: '✨', text: m.text, sub: m.role === 'user' ? 'You' : 'Hustl AI', at: m.at || '', go: async () => { await H.openScreen('ai'); H.flash([...document.querySelectorAll('#aiLog .ai-msg')].find(li => li.textContent.includes(m.text.slice(0, 40)))); } });
+    for (const c of (window.HustlSync && window.HustlSync.session && window.HustlAI && window.HustlAI.logs) || []) for (const m of c.log) if (m.text && !m.error) out.push({ group: 'Hustl AI', icon: '✨', text: m.text, sub: (m.role === 'user' ? 'You' : 'Hustl AI') + (c.id === 'main' ? '' : ` · ${c.name}`), at: m.at || '', go: async () => { await H.openScreen('ai'); await window.HustlAI.pickChat(c.id); H.flash([...document.querySelectorAll('#aiLog .ai-msg')].find(li => li.textContent.includes(m.text.slice(0, 40)))); } });
     return out;
   }
 

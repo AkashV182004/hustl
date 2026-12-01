@@ -1,0 +1,117 @@
+// Shared lists on two phones (making, inviting, joining, adding, ticking live, offline, leaving, deleting, safe text, an older
+// database), and the streak board.   Run: node tests/lists.mjs
+import { chromium, devices } from 'playwright';
+import path from 'node:path';
+import { startServer, checker, device as makeDevice, signIn, shots } from './harness.mjs';
+import { createFakeServer } from './fake-server.mjs';
+
+const { server, base } = await startServer();
+const fake = createFakeServer();
+const db = fake.db;
+const { ok, state } = checker();
+const browser = await chromium.launch();
+const errors = [];
+const { defaultBrowserType, ...pixel } = devices['Pixel 7'];
+const device = (name, opts = {}) => makeDevice(browser, { name, base, fake, errors, ...pixel, locale: 'en-GB', colorScheme: 'light', ...opts });
+const until = (page, fn, arg, ms = 8000) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+const toast = (page, t) => until(page, x => [...document.querySelectorAll('.toast')].some(e => e.textContent.includes(x)), t);
+const wide = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
+const uid = n => [...db.users.values()].find(u => u.username === n).id;
+const go = async (page, t) => { await page.click('.radio-key[data-screen="chats"]'); await page.click(`[data-friend-tab="${t}"]`); };
+const fresh = page => page.evaluate(() => window.HustlLists.refresh());
+const open = page => page.locator('#listItems .list-line .list-line-tx span').allTextContents();
+const has = (page, t, sel = '#listItems') => until(page, ([s, x]) => document.querySelector(s).textContent.includes(x), [sel, t]);
+
+const { page: a } = await device('akash');
+await a.click('.radio-key[data-screen="tasks"]'); await a.click('#sharedBtn');
+ok(await until(a, () => !document.querySelector('#screen-chats').hidden) && await a.locator('#chatsSignedOut').isVisible(), 'signed out: asks to sign in');
+await signIn(a, 'akash'); await a.waitForSelector('#acctSignedIn:not([hidden])');
+const { page: m } = await device('maya'); await signIn(m, 'maya'); await m.waitForSelector('#acctSignedIn:not([hidden])');
+const { page: s } = await device('stranger'); await signIn(s, 'stranger'); await s.waitForSelector('#acctSignedIn:not([hidden])');
+for (const p of [a, m, s]) await until(p, () => !!window.HustlChat.me);
+db.follows.push({ follower_id: uid('akash'), followee_id: uid('maya') }, { follower_id: uid('maya'), followee_id: uid('akash') }, { follower_id: uid('akash'), followee_id: uid('stranger') });
+for (const p of [a, m]) await p.evaluate(() => window.HustlChat.refresh());
+
+console.log('\n▶ making a list');
+await go(a, 'lists');
+ok(await a.locator('#listEmpty').isVisible() && await a.locator('#friendsChats').isHidden() && await wide(a), 'Chats has three parts: Chats, Lists, Streaks');
+await a.click('#listNew'); await a.click('#listNewSave'); ok(await a.locator('#listNewMsg').textContent() === 'Give it a name.', 'a list needs a name');
+await a.fill('#listName', 'Family <b>shopping</b>'); await a.locator('#listIcons button', { hasText: '🏠' }).click(); await a.click('#listNewSave');
+ok(await until(a, () => document.querySelector('#listPeopleDlg').open) && await a.locator('#listDlg').isVisible(), 'made, and asks who to invite');
+ok((await a.locator('#listFriends button').allTextContents()).join() === '＋ maya', 'offers friends who follow you back (and nobody else)');
+await a.locator('#listFriends button').click(); ok(await until(a, () => document.querySelector('#listPeopleList').textContent.includes('maya · invited')), 'invited');
+await a.screenshot({ path: path.join(shots, 'phone-android-list-people.png') }); await a.click('#listPeopleClose');
+await a.fill('#listText', 'Milk'); await a.press('#listText', 'Enter'); await a.fill('#listText', '<img src=x onerror="window.__p=1">'); await a.press('#listText', 'Enter');
+ok(await has(a, '<img') && (await open(a)).join('|') === 'Milk|<img src=x onerror="window.__p=1">' && !(await a.evaluate(() => window.__p)) && await a.locator('#listTitle b').count() === 0, 'lines are added; text stays text');
+await a.fill('#listText', 'milk'); await a.press('#listText', 'Enter'); ok(await toast(a, 'already on the list') && (await open(a)).length === 2, 'the same line isn’t added twice');
+ok(await until(a, () => !Object.keys(window.HustlLists.pending).length) && db.lists[0].items.length === 2, 'and they are on the server');
+
+console.log('\n▶ the friend');
+await go(m, 'lists'); await fresh(m);
+ok((await m.locator('#listInvites').textContent()).includes('akash invites you to “Family <b>shopping</b>”') && await m.locator('#listsCount').textContent() === '1' && !JSON.stringify(await m.evaluate(() => window.HustlLists.lists)).includes('Milk'), 'sees the invitation, not what is on it');
+await m.screenshot({ path: path.join(shots, 'phone-android-list-invite.png') });
+await m.getByRole('button', { name: 'Join' }).click();
+ok(await has(m, 'Milk') && await m.locator('#listDlg').isVisible(), 'joins, and sees the lines');
+await m.locator('#listItems .list-line', { hasText: 'Milk' }).locator('input').click();
+ok(await has(a, 'ticked by maya', '#listDone'), 'ticking shows on the other phone at once, with who did it');
+await m.fill('#listText', 'Rice'); await m.press('#listText', 'Enter');
+ok(await has(a, 'Rice') && (await a.locator('#listItems').textContent()).includes('maya'), 'new lines too, with who added them');
+ok(await until(a, () => document.querySelector('#listWho').textContent === 'You, maya'), 'and that they have joined'); await a.screenshot({ path: path.join(shots, 'phone-android-list.png') }); ok(await wide(a), 'it fits');
+await a.locator('#listDone input').first().click(); ok(await has(m, 'Milk'), 'unticked again');
+await m.locator('#listItems .list-line', { hasText: 'Rice' }).locator('.list-line-tx').click(); await m.fill('#listLineText', 'Rice 5 kg'); await m.locator('#listLineForm [type=submit]').click();
+ok(await has(a, 'Rice 5 kg'), 'a line can be changed'); await a.locator('#listItems .list-line', { hasText: 'Rice 5 kg' }).locator('.list-line-tx').click();
+ok((await a.locator('#listLineInfo').textContent()).includes('Added by maya'), 'and says who added it'); await a.click('#listLineRemove');
+ok(await until(m, () => !document.querySelector('#listItems').textContent.includes('Rice')), 'or removed'); await a.locator('.toast button', { hasText: 'Undo' }).click(); ok(await has(m, 'Rice 5 kg'), 'Undo brings it back for both');
+await s.evaluate(() => window.HustlLists.refresh()); ok((await s.evaluate(() => window.HustlLists.lists.length)) === 0, 'nobody else sees the list');
+
+console.log('\n▶ offline in the shop');
+await m.context().setOffline(true); await m.evaluate(() => dispatchEvent(new Event('offline')));
+await m.locator('#listItems .list-line', { hasText: 'Milk' }).locator('input').click(); await m.fill('#listText', 'Soap'); await m.press('#listText', 'Enter');
+ok(await has(m, 'not sent yet') && await has(m, 'Milk', '#listDone') && await m.locator('#listOff').isVisible(), 'ticking and adding work offline');
+await m.reload().catch(() => {});
+await m.context().setOffline(false); await m.goto(base); await m.evaluate(() => window.Hustl.ready);
+ok(await until(m, () => !Object.keys(window.HustlLists.pending).length && window.HustlLists.lists.length === 1) && await has(a, 'Soap') && await has(a, 'Milk', '#listDone'), 'and go out when back online (even after closing Hustl)');
+fake.down = true; await a.locator('#listItems .list-line', { hasText: 'Soap' }).locator('input').click(); await a.waitForTimeout(500);
+ok(await has(a, 'Soap', '#listDone') && await a.evaluate(() => Object.keys(window.HustlLists.pending).length === 1), 'server unreachable: kept'); fake.down = false; await fresh(a);
+ok(await a.evaluate(() => !Object.keys(window.HustlLists.pending).length) && db.lists[0].items.find(i => i.text === 'Soap').done_at, 'and sent later');
+await a.click('#listClear'); ok(await until(a, () => document.querySelector('#listDoneBox').hidden) && (await open(a)).join('|') === '<img src=x onerror="window.__p=1">|Rice 5 kg', '"Clear ticked" tidies up');
+
+console.log('\n▶ leaving and deleting');
+await go(m, 'lists'); await m.locator('.list-card').click();
+await m.click('#listPeople'); ok(await m.locator('#listInviteBox').isHidden() && await m.locator('#listPeopleList button').count() === 0 && await m.locator('#listRename').isHidden() && await m.locator('#listLeave').textContent() === 'Leave this list', 'a member can’t invite, take out or rename');
+await m.uncheck('#listMute'); ok(await toast(m, 'Muted') && db.lists[0].members.find(x => x.id === uid('maya')).muted, 'but can mute it');
+await m.click('#listLeave'); await m.click('#confirmOk'); ok(await until(m, () => window.HustlLists.lists.length === 0) && await m.locator('#listDlg').isHidden(), 'and leave');
+await fresh(a); await a.click('#listPeople'); await a.locator('#listFriends button').click(); ok(await toast(a, 'Try again in an hour'), 'asking again straight away is refused');
+db.lists[0].members.find(x => x.id === uid('maya')).at = 0; await a.locator('#listFriends button').click(); await until(a, () => document.querySelector('#listPeopleList').textContent.includes('invited')); await a.click('#listPeopleClose');
+await fresh(m); await m.getByRole('button', { name: 'Join' }).click(); await has(m, 'Rice');
+await a.click('#listPeople'); await a.click('#listRename'); await a.fill('#listName', 'Home'); await a.click('#listNewSave'); ok(await until(a, () => document.querySelector('#listTitle').textContent === '🏠 Home'), 'the owner can rename it');
+await a.click('#listPeople'); await a.locator('#listPeopleList button').click(); await until(a, () => !document.querySelector('#listPeopleList').textContent.includes('maya')); await fresh(m);
+ok(await until(m, () => !document.querySelector('#listDlg').open) && await toast(m, 'no longer in it'), 'and take someone out: their phone closes it');
+await a.click('#listLeave'); await a.click('#confirmOk'); ok(await until(a, () => window.HustlLists.lists.length === 0) && db.lists.length === 0, 'and delete it (asked first)');
+fake.no221 = true; await fresh(s); await go(s, 'lists'); ok(await until(s, () => document.querySelector('#listNote').textContent.includes('set up')), 'a database without it yet says so'); await s.click('[data-friend-tab="streaks"]'); ok(await until(s, () => document.querySelector('#streakNote').textContent.includes('set up')), 'the streak board too'); fake.no221 = false;
+
+console.log('\n▶ streak board');
+const day = n => { const d = new Date(); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const did = (n, days) => days.forEach(x => db.log.set(uid(n) + day(x), { user_id: uid(n), day: day(x), count: 1 }));
+did('maya', [1, 2, 3, 4, 5]); did('akash', [1, 2]); fake.bests = { [uid('maya')]: 12 };
+await a.evaluate(() => window.HustlSync.syncNow());
+await go(a, 'streaks'); ok(await until(a, () => !document.querySelector('#streakShare').disabled) && !(await a.isChecked('#streakShare')) && await a.locator('#streakBoard').isHidden(), 'off until switched on');
+await go(m, 'streaks'); await m.locator('label', { hasText: 'Share my streak' }).click(); ok(await toast(m, 'can now see your streak') && await until(m, () => document.querySelector('#streakNote').textContent.includes('Only you so far')), 'shared; nobody else yet');
+await a.evaluate(() => window.HustlStreaks.load()); ok((await a.locator('#streakIntro').textContent()).includes('1 of your friends shares a streak'), 'says a friend shares, without showing it');
+await a.locator('label', { hasText: 'Share my streak' }).click(); ok(await until(a, () => document.querySelectorAll('.streak-row').length === 2), 'sharing shows the board');
+let rows = await a.locator('.streak-row').allTextContents();
+ok(/^🥇maya.*best 12 · 5 of the last 7 days · not yet today🔥 5 days$/.test(rows[0]) && /^🥈You.*🔥 2 days$/.test(rows[1]), 'longest first');
+await a.evaluate(async () => { const t = await window.Hustl.addTask('x'); await window.Hustl.toggleTask(t.id); });
+ok(await until(a, () => /You.*done today ✓.*3 days/.test(document.querySelector('.streak-row.mine').textContent)), 'your own updates as you tick, even before syncing');
+await a.screenshot({ path: path.join(shots, 'phone-android-streaks.png') }); ok(await wide(a), 'it fits');
+await a.locator('.streak-row button').click(); ok(await until(a, () => !document.querySelector('#convo').hidden && document.querySelector('#convoName').textContent === 'maya'), 'tapping a friend opens the chat'); await a.click('#convoBack');
+await a.click('[data-friend-tab="streaks"]'); await a.context().setOffline(true); await a.evaluate(() => dispatchEvent(new Event('offline'))); ok(await a.locator('.streak-row').count() === 2 && (await a.locator('#streakNote').textContent()).includes('offline'), 'offline: the last board'); await a.context().setOffline(false); await a.evaluate(() => dispatchEvent(new Event('online')));
+await until(a, () => !document.querySelector('#streakShare').disabled); await a.locator('label', { hasText: 'Share my streak' }).click(); ok(await toast(a, 'private again') && await a.locator('#streakBoard').isHidden(), 'switched off: private again');
+await m.evaluate(() => window.HustlStreaks.load()); ok(await m.locator('.streak-row').count() === 1, 'and gone from the friend’s board');
+await a.click('.radio-key[data-screen="settings"]'); await a.click('#acctSignOut'); await a.waitForSelector('#acctSignin:not([hidden])'); ok(await a.evaluate(() => window.HustlLists.lists.length === 0 && window.HustlStreaks.board === null), 'signing out puts it all away');
+
+ok(errors.length === 0, 'no console errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
+await browser.close();
+server.close();
+console.log(state.failures ? `\n${state.failures} check(s) failed` : '\nAll checks passed');
+process.exit(state.failures ? 1 : 0);
