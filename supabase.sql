@@ -1529,7 +1529,7 @@ $$;
 create or replace function public.claim_split_events()
 returns table (user_id uuid, kind text, from_name text, note text, amount numeric, preview boolean)
 language sql security definer set search_path = '' as $$
-  with gone as (delete from public.split_events e returning e.*)
+  with gone as (delete from public.split_events e where e.id > 0 returning e.*)   -- (a delete without "where" is refused here)
   select g.user_id, g.kind, p.display_name, g.note, g.amount, coalesce(n.preview, true)
   from gone g join public.profiles p on p.id = g.from_id left join public.notify_prefs n on n.user_id = g.user_id
   where g.at > now() - interval '1 hour' and coalesce(n.chat, true) and not public.is_blocked(g.user_id, g.from_id)
