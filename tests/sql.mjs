@@ -890,6 +890,48 @@ ok((await as(HA, 'select cards from public.study_decks')).rows[0].cards.length =
 await db.exec(`delete from auth.users where id in ('${HA}', '${HB}', '${HC}', '${HD}')`);
 ok((await db.query('select (select count(*) from public.study_decks) + (select count(*) from public.profile_pictures) + (select count(*) from public.task_offers) + (select count(*) from public.challenges) + (select count(*) from public.challenge_members) + (select count(*) from public.challenge_days) + (select count(*) from public.friend_events) as n')).rows.every(x => Number(x.n) === 0), 'deleting an account takes all of it along');
 }
+{
+console.log('\n▶ encryption keys, locked messages, pins, events, challenge photos');
+const KA = 'e1111111-1111-4111-8111-111111111111', KB = 'e2222222-2222-4222-8222-222222222222', KC = 'e3333333-3333-4333-8333-333333333333', dev = n => `ed${n}11111-1111-4111-8111-111111111111`, key = 'B' + 'A'.repeat(86) + '=';
+await db.exec([['ka', KA], ['kb', KB], ['kc', KC]].map(([n, u]) => `insert into auth.users (id, email, raw_user_meta_data) values ('${u}', '${n}@x.test', '{"username":"${n}"}');`).join(''));
+for (const [n, u] of [['ka', KA], ['kb', KB], ['kc', KC]]) { await as(u, 'select public.ensure_profile()'); await db.exec(`update public.profiles set display_name = '${n}' where id = '${u}'`); }
+await db.exec(`insert into public.follows (follower_id, followee_id) values ('${KA}','${KB}'),('${KB}','${KA}')`);
+const fn = (who, call) => as(who, `select public.${call} as r`), keys = async who => (await as(who, 'select user_id from public.device_keys')).rows.map(r => r.user_id);
+ok(!(await fn(KA, `device_key_save('${dev(1)}', '${key}')`)).error && !(await fn(KA, `device_key_save('${dev(1)}', '${key}')`)).error, 'a device publishes its public key (again is fine)');
+ok(!!(await fn(KA, `device_key_save('${dev(1)}', 'C${key.slice(1)}')`)).error && !!(await fn(KB, `device_key_save('${dev(1)}', '${key}')`)).error && !!(await fn(KA, `device_key_save('${dev(2)}', '<script>')`)).error, 'a key can’t be swapped, taken over or be anything but a key');
+await fn(KB, `device_key_save('${dev(3)}', '${key}')`);
+ok((await keys(KB)).includes(KA) && !(await keys(KC)).length && !!(await as(null, 'select * from public.device_keys')).error && !!(await as(KA, `update public.device_keys set pub = 'x'`)).error, 'friends see each other’s keys; strangers don’t; nobody changes them');
+for (let i = 10; i < 21; i++) await fn(KA, `device_key_save('ee${i}1111-1111-4111-8111-111111111111', '${key}')`);
+ok((await db.query(`select count(*)::int as n from public.device_keys where user_id = '${KA}'`)).rows[0].n === 10, 'at most 10 devices each (the oldest goes)');
+await fn(KA, `device_key_drop('${dev(3)}')`); ok((await keys(KA)).includes(KB), 'nobody drops another’s key');
+const lk = JSON.stringify({ v: 1, epk: 'x', iv: 'y', ct: 'z', keys: { a: 'b' } });
+ok(!(await as(KA, `insert into public.messages (sender_id, recipient_id, enc, pinned) values ('${KA}', '${KB}', '${lk}', true)`)).error, 'a locked message (no words on the server)');
+const lm = (await db.query(`select * from public.messages where sender_id = '${KA}' and enc is not null`)).rows[0];
+ok(lm.body === null && lm.pinned === false, 'it can’t arrive pinned');
+ok(!!(await as(KA, `insert into public.messages (sender_id, recipient_id, enc) values ('${KA}', '${KB}', '{"v":2}')`)).error && !!(await as(KA, `insert into public.messages (sender_id, recipient_id, enc) values ('${KA}', '${KB}', '${JSON.stringify({ v: 1, epk: 'x', iv: 'y', ct: 'z'.repeat(31000), keys: {} })}')`)).error, 'only a sensible lock, not too large');
+ok((await db.query(`select body from public.claim_message_pushes('${KA}')`)).rows.some(r => r.body === '🔒 New message'), 'its notification can’t say what it says');
+await fn(KB, `message_pin('${lm.id}', true)`); ok((await db.query(`select pinned from public.messages where id = '${lm.id}'`)).rows[0].pinned === true && !!(await fn(KC, `message_pin('${lm.id}', false)`)).error, 'either of the two pins it; nobody else');
+await fn(KA, `message_delete('${lm.id}')`); const gone = (await db.query(`select * from public.messages where id = '${lm.id}'`)).rows[0]; ok(gone.enc === null && gone.pinned === false, 'deleting takes the locked part too');
+const GE = 'e9aaaaaa-1111-4111-8111-111111111111', EV = 'e8aaaaaa-1111-4111-8111-111111111111';
+await fn(KA, `group_create('${GE}', 'E', '💬')`); await fn(KA, `group_invite('${GE}', '${KB}')`); await fn(KB, `group_answer('${GE}', true)`);
+const ev = (id, body, e) => as(KA, `insert into public.group_messages (id, group_id, sender_id, body, event, rsvps) values ('${id}', '${GE}', '${KA}', ${body}, '${JSON.stringify(e)}', '{"x":"yes"}')`);
+ok(!(await ev(EV, "'Movie'", { at: '2027-01-01T18:00:00+05:30', place: 'Home' })).error && JSON.stringify((await db.query(`select rsvps from public.group_messages where id = '${EV}'`)).rows[0].rsvps) === '{}', 'an event, without made-up answers');
+ok(!!(await ev('e7aaaaaa-1111-4111-8111-111111111111', "'x'", { at: 'soon' })).error && !!(await ev('e7aaaaaa-1111-4111-8111-111111111111', 'null', { at: '2027-01-01T18:00' })).error, 'only with a time and a name');
+await fn(KB, `group_rsvp('${EV}', 'yes')`); ok((await db.query(`select rsvps from public.group_messages where id = '${EV}'`)).rows[0].rsvps[KB] === 'yes' && !!(await fn(KB, `group_rsvp('${EV}', 'sure')`)).error && !!(await fn(KC, `group_rsvp('${EV}', 'yes')`)).error, 'going, maybe or can’t; only people in the group');
+const CP = 'e6aaaaaa-1111-4111-8111-111111111111', today = (await db.query(`select to_char(current_date, 'YYYY-MM-DD') as d`)).rows[0].d, good = `${KA}/c-${CP}/${today}-ab12CD.jpg`;
+await fn(KA, `challenge_create('${CP}', 'Walk', '🚶', current_date, 30)`); await fn(KA, `challenge_invite('${CP}', '${KB}')`); await fn(KB, `challenge_answer('${CP}', true)`);
+ok(!!(await fn(KA, `challenge_photo('${CP}', current_date, '${good}')`)).error, 'a photo needs the day ticked first');
+await fn(KA, `challenge_tick('${CP}', current_date, true)`);
+ok(!(await fn(KA, `challenge_photo('${CP}', current_date, '${good}')`)).error, 'then a photo of that day can be added');
+ok(Object.values((await fn(KB, 'my_challenges()')).rows[0].r[0].people.find(p => p.id === KA).photos).includes(good), 'and the others see it');
+for (const bad of [`${KB}/c-${CP}/${today}-x.jpg`, `${KA}/c-${CP}/${today}-x.png`, `${KA}/c-${CP}/${today}-../../x.jpg`, `${KA}/c-${CP}/2020-01-01-x.jpg`, `${KA}/g-${CP}/${today}-x.jpg`]) ok(!!(await fn(KA, `challenge_photo('${CP}', current_date, '${bad}')`)).error, `refused: ${bad.slice(74)}`);
+const put = (who, name) => as(who, `insert into storage.objects (bucket_id, name) values ('chat-media', '${name}')`);
+ok(!(await put(KA, good)).error && !!(await put(KC, `${KC}/c-${CP}/${today}-x.jpg`)).error && !!(await put(KB, `${KA}/c-${CP}/${today}-y.jpg`)).error, 'uploads: only people in it, only into their own folder');
+ok((await as(KB, `select name from storage.objects where name = '${good}'`)).rows.length === 1 && (await as(KC, `select name from storage.objects where name = '${good}'`)).rows.length === 0, 'files: seen by people in it only');
+ok(!!(await as(KA, `select public.report_user('${KB}', 'spam', '', true, '[{"from":"reported","at":"x","text":"locked words"}]'::jsonb)`)).error === false && (await db.query(`select messages from public.reports where reported_id = '${KB}'`)).rows[0].messages.some(m => m.text === 'locked words' && m.phone === true), 'a report can carry what the phone shows of locked messages, marked as such');
+await db.exec(`delete from auth.users where id in ('${KA}', '${KB}', '${KC}')`);
+ok((await db.query('select count(*)::int as n from public.device_keys')).rows[0].n === 0, 'deleting an account takes its keys with it');
+}
 const pub = (await db.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1`)).rows.map(r => r.tablename);
 ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items', 'group_messages', 'study_decks'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
 

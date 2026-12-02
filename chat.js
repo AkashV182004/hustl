@@ -15,7 +15,7 @@
   const KEEP = 500;            // messages kept on the device (newest first)
   const MAX_LEN = 4000;        // matches the check in supabase.sql
   const BASE_COLS = 'id,sender_id,recipient_id,body,media_path,media_type,created_at,read_at';
-  let noTalk = false, noPics = false;   // a database from before replies and reactions, or profile pictures
+  let noTalk = false, noPics = false, noE2E = false;   // (noE2E: from before encryption and pins)   // a database from before replies and reactions, or profile pictures
   const TTL_MS = 7 * 24 * 60 * 60 * 1000; // notes disappear after 7 days (matches supabase.sql)
 
   let H = null, sb = null, session = null;
@@ -36,6 +36,7 @@
     friends: $('#friendsList'), requests: $('#requestsList'), waiting: $('#waitingList'),
     profileBox: $('#profileBox'), nameForm: $('#nameForm'), nameInput: $('#displayName'),
     dlg: $('#addFriendDlg'), form: $('#addFriendForm'), friendId: $('#friendId'), msg: $('#addFriendMsg'), go: $('#addFriendGo'),
+    findBtn: $('#convoFind'), mLock: $('#convoLock'), lockDlg: $('#lockDlg'), lockSay: $('#lockSay'), lockCode: $('#lockCode'), lockCodeBox: $('#lockCodeBox'), lockClose: $('#lockClose'),
     menuBtn: $('#convoMenuBtn'), menu: $('#convoMenu'), mUnfollow: $('#convoUnfollow'), mBlock: $('#convoBlock'), mReport: $('#convoReport'),
     blockedSec: $('#blockedSec'), blockedList: $('#blockedList'), blockedTitle: $('#blockedTitle'),
     report: $('#reportDlg'), reportForm: $('#reportForm'), reportWho: $('#reportWho'), reportDetails: $('#reportDetails'), reportInclude: $('#reportInclude'), reportBlock: $('#reportBlock'), reportMsg: $('#reportMsg'),
@@ -116,18 +117,22 @@
       // Recent messages. The server only returns conversations that are still mutual.
       const since = new Date(Date.now() - TTL_MS).toISOString();
       const page = cols => sb.from('messages').select(cols).gt('created_at', since).order('created_at', { ascending: false }).limit(KEEP);
-      let { data: recent, error: me2 } = await page(noTalk ? BASE_COLS : BASE_COLS + ',reply_to,reactions,deleted');
+      let { data: recent, error: me2 } = await page(BASE_COLS + (noTalk ? '' : ',reply_to,reactions,deleted') + (noE2E ? '' : ',pinned,enc'));
+      if (me2 && !noE2E && /pinned|enc/.test(me2.message || '')) { noE2E = true; ({ data: recent, error: me2 } = await page(BASE_COLS + (noTalk ? '' : ',reply_to,reactions,deleted'))); }
       if (me2 && !noTalk && /reply_to|reactions|deleted/.test(me2.message || '')) { noTalk = true; ({ data: recent, error: me2 } = await page(BASE_COLS)); }
+      if (!me2 && window.HustlE2E) await window.HustlE2E.openAll(recent);
       if (me2) throw me2;
       const unsent = msgs.filter(m => m.status === 'pending' || m.status === 'failed');
       const fromServer = new Set(recent.map(m => m.id));
-      msgs = [...recent.map(clean), ...unsent.filter(m => !fromServer.has(m.id))].sort(byTime);
+      const had = new Map(msgs.map(m => [m.id, m]));
+      msgs = [...recent.map(r => keepWords(clean(r), had.get(r.id))), ...unsent.filter(m => !fromServer.has(m.id))].sort(byTime);
       prune();
       await saveCache();
       if (!noPics && window.HustlPics) window.HustlPics.want([me, ...people].map(p => ({ id: p.id, at: p.avatar_at ? iso(p.avatar_at) : null })));
       if (!purged) { purged = true; sb.rpc('purge_expired_messages').then(() => {}, () => {}); removeExpiredPhotos(); } // backstops for the server's own clean-up
       goLive();
       flushOutbox();
+      dispatchEvent(new Event('hustl:chat-ready'));
       markRead();
     } catch (e) {
       console.warn('Hustl chat refresh failed:', e && (e.message || e));
@@ -142,13 +147,15 @@
     id: m.id, sender_id: m.sender_id, recipient_id: m.recipient_id, body: m.body == null ? null : String(m.body),
     media_path: m.media_path || null, media_type: m.media_type || null,
     created_at: iso(m.created_at), read_at: iso(m.read_at),
+    pinned: !!m.pinned, e2e: !!m.e2e, unreadable: !!m.unreadable, mkey: m.mkey || null, miv: m.miv || null,
     reply_to: m.reply_to || null, reactions: window.HustlTalk ? window.HustlTalk.cleanReactions(m.reactions) : {}, deleted: !!m.deleted,
   });
 
+  // A locked message this device can't open: keep the words it already had (it sent it, say, before it had a key).
+  const keepWords = (m, old) => (m.unreadable && old && old.body && !old.unreadable ? { ...m, body: old.body, unreadable: false, mkey: old.mkey, miv: old.miv } : m);
   // A message from the server (Realtime or a refresh): add it, or update the copy we have.
   function upsertMsg(row) {
-    const m = clean(row);
-    const i = msgs.findIndex(x => x.id === m.id);
+    const i = msgs.findIndex(x => x.id === row.id), m = keepWords(clean(row), msgs[i]);
     if (i >= 0) msgs[i] = { ...msgs[i], ...m, status: undefined };
     else { msgs.push(m); msgs.sort(byTime); }
     return i < 0;
@@ -157,8 +164,9 @@
   /* ---------------- Live updates (Supabase Realtime) ---------------- */
   function goLive() {
     if (live || !session || !me || typeof sb.channel !== 'function') return;
-    const onRow = ({ new: row }) => {
+    const onRow = async ({ new: row }) => {
       if (!row || !row.id) return;
+      if (row.enc && window.HustlE2E) await window.HustlE2E.openAll([row]);
       const isNew = upsertMsg(row);
       if (isNew && row.sender_id !== me.id && !row.deleted) {
         const p = personById(row.sender_id);
@@ -198,13 +206,18 @@
     let sentAny = false;
     try {
       for (const m of msgs.filter(x => x.status === 'pending')) {
+        if (!m.locking) {   // decided once: locked for everyone in the chat, or (if one of them can't open it yet) not
+          const ids = [me.id, m.recipient_id];
+          if (!noE2E && window.HustlE2E && await window.HustlE2E.ready(ids)) { const r = await window.HustlE2E.lock(m.body || '', ids, !!m.media_path); if (r) { m.enc = r.enc; m.mkey = r.key; m.miv = r.enc.miv || null; m.e2e = true; } }
+          m.locking = m.enc ? 'locked' : 'plain';
+        }
         if (m.media_path && !m.uploaded) {                                                  // photo: upload the file first
           const up = await uploadPhoto(m);
           if (up === 'retry') break;
           if (up === 'failed') { m.status = 'failed'; continue; }
           m.uploaded = true;
         }
-        const { error } = await sb.from('messages').insert({ id: m.id, sender_id: m.sender_id, recipient_id: m.recipient_id, body: m.body,
+        const { error } = await sb.from('messages').insert({ id: m.id, sender_id: m.sender_id, recipient_id: m.recipient_id, body: m.enc ? null : m.body, ...(m.enc ? { enc: m.enc } : {}),
           media_path: m.media_path || null, media_type: m.media_type || null, ...(m.reply_to && !noTalk ? { reply_to: m.reply_to } : {}) });
         if (error && m.reply_to && /reply_to/.test(error.message || '')) { noTalk = true; m.reply_to = null; break; }   // an older database: without the link
         if (!error || error.code === '23505') { if (!error) sentAny = true; m.status = undefined; if (m.media_path) forgetBlob(m.id); continue; } // 23505: it already arrived
@@ -314,8 +327,9 @@
 
   // 'ok' | 'retry' (network trouble) | 'failed' (not allowed, or the photo is gone)
   async function uploadPhoto(m) {
-    const blob = await pendingBlob(m.id);
+    let blob = await pendingBlob(m.id);
     if (!blob) { m.lost = true; return 'failed'; }
+    if (m.mkey && m.miv) blob = new Blob([await window.HustlE2E.lockFile(m.mkey, m.miv, await blob.arrayBuffer())], { type: blob.type });   // what goes up is locked
     const { error } = await sb.storage.from(BUCKET).upload(m.media_path, blob, { contentType: m.media_type === 'audio' ? blob.type.split(';')[0] : 'image/jpeg', upsert: false });
     if (!error) return 'ok';
     const why = `${error.statusCode || ''} ${error.message || ''}`;
@@ -337,6 +351,9 @@
     if (!navigator.onLine || !sb) return null;
     const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(m.media_path, 3600);
     if (error || !data) return null;
+    if (m.mkey && m.miv) {   // locked: fetched, opened here, and shown from this device
+      try { const r = await fetch(data.signedUrl); if (!r.ok) return null; const u = URL.createObjectURL(new Blob([await window.HustlE2E.openFile(m, await r.arrayBuffer())], { type: m.media_type === 'audio' ? (/\.m4a$/.test(m.media_path) ? 'audio/mp4' : 'audio/webm') : 'image/jpeg' })); localUrls.set(m.id, u); return u; } catch { return null; }
+    }
     signed.set(m.media_path, { url: data.signedUrl, until: Date.now() + 50 * 60 * 1000 });
     return data.signedUrl;
   }
@@ -449,7 +466,7 @@
   /* ---------------- Formatting ---------------- */
   const initials = name => (name || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
   const colorFor = id => AVATAR_COLORS[[...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % AVATAR_COLORS.length];
-  const preview = m => (m.deleted ? '🗑 Message deleted' : m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.media_type === 'video' ? '🎬 Video' : m.media_type === 'audio' ? '🎤 Voice note' : '📷 Photo');
+  const preview = m => (m.deleted ? '🗑 Message deleted' : m.unreadable ? '🔒 Message' : m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.media_type === 'video' ? '🎬 Video' : m.media_type === 'audio' ? '🎤 Voice note' : '📷 Photo');
   const fmtTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
   const fmtDay = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   const fmtShort = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
@@ -620,6 +637,7 @@
     if (!p) return;
     const wasOpen = !!openId;
     if (!rulesOk()) return;   // agreed to first, on this screen
+    if (id !== openId) { typingFrom = null; pins.reset(); find.close(); if (me) startTyping(p); }
     if (id !== openId) { if (openId && window.HustlVnote) window.HustlVnote.stop(); els.text.value = ''; growText(); if (reply) reply.clear(); }
     openId = id;
     els.convo.hidden = false;
@@ -636,6 +654,8 @@
   function closeConvo(fromHistory) {
     if (!openId) return;
     if (window.HustlVnote) window.HustlVnote.stop();
+    if (typer) { typer.stop(); typer = null; }
+    find.close();
     openId = null;
     menu(false);
     els.convo.hidden = true;
@@ -653,6 +673,7 @@
     body.className = 'note-body';
     body.textContent = m.body || preview(m);
     if (m.deleted) { body.hidden = false; body.textContent = '🗑 Message deleted'; }
+    else if (m.unreadable) { body.hidden = false; body.textContent = '🔒 This message can’t be opened on this device (it was sent before this device was set up).'; li.classList.add('gone'); }
     else if (m.media_type === 'audio') { li.appendChild(window.HustlVnote.player(m.id, window.HustlVnote.secsOf(m.media_path), () => photoUrl(m))); if (!m.body) body.hidden = true; }
     else if (m.media_path) { li.classList.add('photo'); li.appendChild(polaroidEl(m, mine)); if (!m.body) body.hidden = true; }
     if (mine && m.media_path && m.status === 'pending' && navigator.onLine) {
@@ -662,6 +683,8 @@
     meta.className = 'note-meta';
     const t = document.createElement('time'); t.dateTime = m.created_at; t.textContent = fmtTime.format(new Date(m.created_at));
     meta.appendChild(t);
+    if (m.e2e || m.enc) { const k = document.createElement('span'); k.className = 'lock-mark'; k.textContent = '🔒'; k.title = 'End-to-end encrypted'; k.setAttribute('aria-label', 'End-to-end encrypted'); meta.appendChild(k); }
+    if (m.pinned) { const k = document.createElement('span'); k.textContent = '📌'; k.setAttribute('aria-label', 'Pinned'); meta.appendChild(k); }
     if (mine) {
       const s = document.createElement('span');
       s.className = 'note-status';
@@ -674,11 +697,12 @@
     if (window.HustlTalk) window.HustlTalk.decorate(li, m, talk);
     return li;
   }
-  // Replies, reactions, deleting (talk.js)
-  let reply = null;
+  // Replies, reactions, deleting, pins, finding (talk.js)
+  let reply = null, pins = { draw() {}, reset() {} }, find = { close() {}, again() {} };
   const talk = {
     get uid() { return me && me.id; }, name: id => (me && id === me.id ? 'You' : (personById(id) || {}).display_name || 'Someone'), find: id => msgs.find(m => m.id === id), preview,
-    can: m => !noTalk && isMutual(personById(otherOf(m))), reply: m => reply.set(m, talk.name(m.sender_id), preview(m)),
+    pin: (m, on) => window.HustlTalk.pin(sb, m, on).then(ok => { if (ok) { const x = talk.find(m.id); if (x) x.pinned = on; pins.reset(); render(); saveCache(); H.toast(on ? 'Pinned' : 'Unpinned'); } }),
+    can: m => !noTalk && !m.unreadable && isMutual(personById(otherOf(m))), reply: m => reply.set(m, talk.name(m.sender_id), preview(m)),
     async react(m, e) { const x = talk.find(m.id), was = x && x.reactions; if (!x) return; x.reactions = { ...was }; if (e) x.reactions[me.id] = e; else delete x.reactions[me.id]; render(); if (!(await window.HustlTalk.react(sb, m, e))) { x.reactions = was; render(); } saveCache(); },
     async remove(m) { if (!(await window.HustlTalk.remove(sb, m))) return; const x = talk.find(m.id); if (x) Object.assign(x, { deleted: true, body: null, media_path: null, media_type: null, reply_to: null, reactions: {} }); await saveCache(); render(); H.toast('Message deleted'); },
   };
@@ -688,7 +712,9 @@
     if (!p) return closeConvo();
     els.cAvatar.replaceWith(els.cAvatar = Object.assign(avatarEl(p), { id: 'convoAvatar' }));
     els.cName.textContent = p.display_name;
-    els.cSub.textContent = isMutual(p) ? p.handle + ' · Friends ✓' : p.handle;
+    els.cSub.textContent = typingFrom === p.id && Date.now() - typingAt < 5000 ? 'typing…' : isMutual(p) ? `${p.handle} · ${lockedWith === p.id ? '🔒 Encrypted' : 'Friends ✓'}` : p.handle;
+    if (lockedWith !== p.id && isMutual(p)) checkLock(p);
+    pins.draw(noE2E ? [] : msgs.filter(m => otherOf(m) === p.id && m.pinned && !m.deleted), preview);
 
     const nearBottom = els.notes.scrollHeight - els.notes.scrollTop - els.notes.clientHeight < 80;
     const ttl = document.createElement('li');
@@ -721,6 +747,28 @@
     els.locked.hidden = mutual;
     els.send.disabled = !mutual;
     if (opts.scroll || nearBottom) els.notes.scrollTop = els.notes.scrollHeight;
+    find.again();
+  }
+  // Is this chat end-to-end encrypted? (both have a device that can open it)
+  let lockedWith = null, lockCheck = null, typingFrom = null, typingAt = 0, typer = null;
+  function checkLock(p) {
+    if (!window.HustlE2E || noE2E || lockCheck === p.id) return;
+    lockCheck = p.id;
+    window.HustlE2E.ready([me.id, p.id]).then(ok => { lockCheck = null; if (ok && lockedWith !== p.id) { lockedWith = p.id; if (openId === p.id) renderConvo(); } });
+  }
+  function startTyping(p) {
+    if (typer) typer.stop();
+    typer = window.HustlTalk.typing(sb, 'typing:' + [me.id, p.id].sort().join(':'), me.id, id => id === p.id, () => { typingFrom = p.id; typingAt = Date.now(); renderConvo(); setTimeout(() => { if (openId === p.id) renderConvo(); }, 5200); });
+  }
+  async function showLock() {
+    const p = personById(openId);
+    if (!p) return;
+    els.lockDlg.showModal();
+    els.lockCode.textContent = '…';
+    const ok = window.HustlE2E && !noE2E && await window.HustlE2E.ready([me.id, p.id]);
+    els.lockSay.textContent = ok ? `Messages, photos and voice notes in this chat are locked on your phone and opened only on ${p.display_name}’s devices and yours. Nobody else can read them, not even the person who runs Hustl. Polls, reactions and who you talk to are not hidden.` : `This chat isn’t encrypted yet: ${p.display_name} needs to open the latest Hustl once. Messages are still private between you two.`;
+    els.lockCodeBox.hidden = !ok;
+    if (ok) { try { const c = await window.HustlE2E.code(me.id, p.id); els.lockCode.textContent = c.digits; } catch { els.lockCode.textContent = 'Couldn’t work it out. Try again with a connection.'; } }
   }
 
   function growText() {
@@ -814,7 +862,8 @@
     if (btn.disabled) return;
     btn.disabled = true;
     try {
-      const { data, error } = await sb.rpc('report_user', { p_id: p.id, p_reason: reason, p_details: els.reportDetails.value, p_include: els.reportInclude.checked });
+      const locked = msgs.filter(m => otherOf(m) === p.id && m.e2e && m.body && !m.deleted && !m.status).slice(-30).map(m => ({ from: m.sender_id === me.id ? 'reporter' : 'reported', at: m.created_at, text: m.body }));
+      const { data, error } = await sb.rpc('report_user', { p_id: p.id, p_reason: reason, p_details: els.reportDetails.value, p_include: els.reportInclude.checked, ...(locked.length && els.reportInclude.checked ? { p_messages: locked } : {}) });
       if (error) { els.reportMsg.textContent = generic; return; }
       if (data && data.ok === false && data.error !== 'already') { els.reportMsg.textContent = 'You’ve sent the most reports allowed for today. Please try again tomorrow.'; return; }
       els.report.close();
@@ -920,10 +969,15 @@
     els.photoClose.addEventListener('click', () => els.photoView.close());
     els.photoView.addEventListener('click', e => { if (e.target === els.photoView) els.photoView.close(); });
     els.text.addEventListener('input', growText);
+    els.text.addEventListener('input', () => { if (typer && els.text.value.trim()) typer.ping(); });
+    pins = window.HustlTalk.pinBar(els.notes); find = window.HustlTalk.searchBar(els.notes, els.findBtn);
+    els.mLock.addEventListener('click', () => { menu(false); showLock(); });
+    els.lockClose.addEventListener('click', () => els.lockDlg.close());
+    addEventListener('hustl:e2e', () => { lockedWith = null; if (openId) renderConvo(); });
     if (window.HustlVnote) drawVn = window.HustlVnote.attach(els.composer, els.text, els.vn, () => isMutual(personById(openId)), (blob, secs, ext) => sendPhoto(blob, { type: 'audio', ext, secs }));
     if (window.HustlTalk) reply = window.HustlTalk.replyBar(els.composer, els.text);
     addEventListener('hustl:pics', () => render());
-    els.rulesYes.addEventListener('click', () => { try { localStorage.setItem('hustl:rules', '1'); } catch {} render(); openWanted(); });
+    els.rulesYes.addEventListener('click', () => { try { localStorage.setItem('hustl:rules', '1'); } catch {} render(); openWanted(); dispatchEvent(new Event('hustl:chat-ready')); });
     addEventListener('hustl:groups', renderNavBadge);
     els.text.addEventListener('keydown', e => {
       // Enter sends on a keyboard; on a phone Enter makes a new line and the button sends.

@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), offers: [], challenges: [], pictures: new Map(), streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), offers: [], challenges: [], pictures: new Map(), device_keys: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -45,6 +45,7 @@ export function createFakeServer() {
   }
 
   async function handle(op, p) {
+    if (op === 'broadcast') { if (!api.down && p.uid) { api.broadcasts = (api.broadcasts || 0) + 1; subscribers.forEach(fn => fn({ table: '__broadcast', name: p.name, event: p.event, payload: p.payload, from: p.from })); } return { data: null }; }
     if (api.down) return { error: { message: "TypeError: Failed to fetch" } };   // tests can make the server unreachable
     if (op === 'rpc' && p.fn === 'register_user') {   // mirrors supabase.sql: username → "<name>@hustl.invalid"
       const u = String(p.args.p_username || '').trim().toLowerCase(), pw = String(p.args.p_password || '');
@@ -113,7 +114,7 @@ export function createFakeServer() {
         }
         if (db.reports.some(r => r.reporter === uid && r.reported === t)) return { data: { ok: false, error: 'already' } };
         if (api.reportsFull) return { data: { ok: false, error: 'too_many' } };
-        db.reports.push({ reporter: uid, reported: t, reason: p.args.p_reason, details: p.args.p_details, include: p.args.p_include });
+        db.reports.push({ reporter: uid, reported: t, reason: p.args.p_reason, details: p.args.p_details, include: p.args.p_include, messages: p.args.p_messages });
         return { data: { ok: true } };
       }
       if (api.notify && p.fn === 'notify_save') { db.notify.set(uid, { chat: p.args.p_chat, preview: p.args.p_preview }); return { data: null }; }
@@ -189,6 +190,32 @@ export function createFakeServer() {
           return { data: null };
         }
       }
+      if (!api.no224 && api.e2e && api.e2eNot !== uid && p.fn === 'device_key_save') {
+        const a = p.args, ex = db.device_keys.find(d => d.device_id === a.p_device);
+        if (ex && ex.user_id !== uid) return { error: { message: 'not allowed' } };
+        if (ex && ex.pub !== a.p_pub) return { error: { message: 'key changed' } };
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(a.p_pub) || a.p_pub.length < 80) return { error: { code: '23514', message: 'check constraint' } };
+        if (!ex) db.device_keys.push({ device_id: a.p_device, user_id: uid, pub: a.p_pub });
+        return { data: null };
+      }
+      if (!api.no224 && p.fn === 'device_key_drop') { db.device_keys = db.device_keys.filter(d => !(d.device_id === p.args.p_device && d.user_id === uid)); return { data: null }; }
+      if (!api.no224 && p.fn === 'message_pin') {
+        const m = db.messages.find(x => x.id === p.args.p_id && (x.sender_id === uid || x.recipient_id === uid)), g = m || db.group_messages.find(x => x.id === p.args.p_id && db.groups.some(q => q.id === x.group_id && q.members.some(w => w.id === uid && w.status === 'joined')));
+        if (!g || g.deleted) return { error: { message: 'not found' } };
+        g.pinned = !!p.args.p_on; emit(m ? 'messages' : 'group_messages', 'UPDATE', { ...g, created_at: pg(g.created_at), read_at: pg(g.read_at) }); return { data: null };
+      }
+      if (!api.no224 && p.fn === 'group_rsvp') {
+        const g = db.group_messages.find(x => x.id === p.args.p_id && x.event && db.groups.some(q => q.id === x.group_id && q.members.some(w => w.id === uid && w.status === 'joined')));
+        if (!g) return { error: { message: 'not found' } };
+        g.rsvps = { ...g.rsvps }; if (p.args.p_answer) g.rsvps[uid] = p.args.p_answer; else delete g.rsvps[uid];
+        emit('group_messages', 'UPDATE', { ...g, created_at: pg(g.created_at) }); return { data: null };
+      }
+      if (!api.no224 && p.fn === 'challenge_photo') {
+        const c = db.challenges.find(x => x.id === p.args.p_id), me = c && c.members.find(m => m.id === uid && m.status === 'joined');
+        if (!me || !me.done.has(p.args.p_day)) return { error: { message: 'not found' } };
+        if (!String(p.args.p_path).startsWith(`${uid}/c-${c.id}/${p.args.p_day}-`)) return { error: { message: 'invalid photo' } };
+        (me.photos ||= {})[p.args.p_day] = p.args.p_path; return { data: null };
+      }
       if (!api.no223 && p.fn === 'message_react') {
         const m = db.messages.find(x => x.id === p.args.p_id && (x.sender_id === uid || x.recipient_id === uid)), g = m || db.group_messages.find(x => x.id === p.args.p_id && db.groups.some(q => q.id === x.group_id && q.members.some(w => w.id === uid && w.status === 'joined')));
         if (!g || g.deleted) return { error: { message: 'not found' } };
@@ -200,7 +227,7 @@ export function createFakeServer() {
         const m = db.messages.find(x => x.id === p.args.p_id && x.sender_id === uid), g = m || db.group_messages.find(x => x.id === p.args.p_id && x.sender_id === uid);
         if (!g) return { error: { message: 'not found' } };
         const f = g.media_path;
-        Object.assign(g, { deleted: true, body: null, media_path: null, media_type: null, reply_to: null, reactions: {}, ...(m ? {} : { poll: null, votes: {} }) });
+        Object.assign(g, { deleted: true, body: null, media_path: null, media_type: null, reply_to: null, reactions: {}, enc: null, pinned: false, ...(m ? {} : { poll: null, votes: {}, event: null, rsvps: {} }) });
         emit(m ? 'messages' : 'group_messages', 'UPDATE', { ...g, created_at: pg(g.created_at), read_at: pg(g.read_at) });
         return { data: f };
       }
@@ -223,7 +250,7 @@ export function createFakeServer() {
       }
       if (!api.no223 && (p.fn.startsWith('challenge_') || p.fn === 'my_challenges')) {
         const a = p.args, c = db.challenges.find(x => x.id === a.p_id), me = c && c.members.find(m => m.id === uid && m.status !== 'out'), nm = id => db.profiles.get(id).display_name;
-        if (p.fn === 'my_challenges') return { data: db.challenges.map(x => ({ x, m: x.members.find(m => m.id === uid && m.status !== 'out') })).filter(q => q.m).map(({ x, m }) => ({ id: x.id, name: x.name, icon: x.icon, starts_on: x.starts_on, days: x.days, status: m.status, owner: { id: x.owner, name: nm(x.owner) }, ...(m.status === 'joined' ? { mine: x.owner === uid, people: x.members.filter(q => q.status !== 'out').map(q => ({ id: q.id, name: nm(q.id), status: q.status, done: [...q.done].sort() })) } : {}) })) };
+        if (p.fn === 'my_challenges') return { data: db.challenges.map(x => ({ x, m: x.members.find(m => m.id === uid && m.status !== 'out') })).filter(q => q.m).map(({ x, m }) => ({ id: x.id, name: x.name, icon: x.icon, starts_on: x.starts_on, days: x.days, status: m.status, owner: { id: x.owner, name: nm(x.owner) }, ...(m.status === 'joined' ? { mine: x.owner === uid, people: x.members.filter(q => q.status !== 'out').map(q => ({ id: q.id, name: nm(q.id), status: q.status, done: [...q.done].sort(), photos: api.no224 ? undefined : { ...(q.photos || {}) } })) } : {}) })) };
         if (p.fn === 'challenge_create') { if (!c) db.challenges.push({ id: a.p_id, owner: uid, name: a.p_name, icon: a.p_icon, starts_on: a.p_starts, days: a.p_days, members: [{ id: uid, status: 'joined', done: new Set() }] }); return { data: null }; }
         if (!c || !me) return { error: { message: 'not found' } };
         if (p.fn === 'challenge_delete') { if (c.owner === uid) db.challenges = db.challenges.filter(x => x !== c); return { data: null }; }
@@ -286,7 +313,8 @@ export function createFakeServer() {
       const [a, b] = String(p.path || '').split('/');
       if (p.action === 'upload') {
         const grp = /^g-/.test(b || '') && db.groups.find(g => 'g-' + g.id === b && g.members.some(m => m.id === uid && m.status === 'joined'));
-        if (a !== uid || !(mutual(a, b) || grp)) return { error: { statusCode: '403', message: 'new row violates row-level security policy' } };
+        const chl = /^c-/.test(b || '') && db.challenges.find(c => 'c-' + c.id === b && c.members.some(m => m.id === uid && m.status === 'joined'));
+        if (a !== uid || !(mutual(a, b) || grp || chl)) return { error: { statusCode: '403', message: 'new row violates row-level security policy' } };
         if (db.files.has(p.path)) return { error: { statusCode: '409', message: 'The resource already exists' } };
         if (!/^(image\/(jpeg|png|webp|gif)|audio\/(webm|mp4|ogg))$/.test(p.contentType) || (api.no222 && /^audio/.test(p.contentType))) return { error: { statusCode: '415', message: 'mime type not supported' } };
         db.files.set(p.path, { data: p.data, contentType: p.contentType, created_at: tick() });
@@ -295,7 +323,8 @@ export function createFakeServer() {
       if (p.action === 'sign') {
         const f = db.files.get(p.path);
         const grp = /^g-/.test(b || '') && db.groups.find(g => 'g-' + g.id === b && g.members.some(m => m.id === uid && m.status === 'joined' && m.at <= f?.created_at));
-        const ok = f && (((uid === a || uid === b) && mutual(a, b)) || (grp && !isBlocked(uid, a))) && Date.parse(f.created_at) > Date.now() - WEEK;
+        const chl = /^c-/.test(b || '') && db.challenges.find(c => 'c-' + c.id === b && [uid, a].every(x => c.members.some(m => m.id === x && m.status === 'joined')));
+        const ok = f && (((uid === a || uid === b) && mutual(a, b)) || (grp && !isBlocked(uid, a)) || (chl && !isBlocked(uid, a))) && Date.parse(f.created_at) > Date.now() - WEEK;
         if (!ok) return { error: { statusCode: '400', message: 'Object not found' } };
         return { data: { signedUrl: `data:${f.contentType};base64,${f.data}` } };
       }
@@ -382,6 +411,11 @@ export function createFakeServer() {
         return { data: null };
       }
     }
+    if (table === 'device_keys') {
+      if (api.no224 || !api.e2e) return { error: { code: 'PGRST205', message: "Could not find the table 'public.device_keys' in the schema cache" } };
+      const ids = (filters.find(f => f[0] === 'in') || [])[2] || [], together = id => db.groups.some(g => [uid, id].every(x => g.members.some(m => m.id === x && m.status === 'joined')));
+      return { data: db.device_keys.filter(d => ids.includes(d.user_id) && (d.user_id === uid || ((connected(uid, d.user_id) || together(d.user_id)) && !isBlocked(uid, d.user_id)))).map(d => ({ ...d })) };
+    }
     if (table === 'profile_pictures') {
       if (api.no223) return { error: { code: 'PGRST205', message: "Could not find the table 'public.profile_pictures' in the schema cache" } };
       const ids = (filters.find(f => f[0] === 'in') || [])[2] || [], together = id => db.groups.some(g => [uid, id].every(x => g.members.some(m => m.id === x && m.status === 'joined')));
@@ -401,6 +435,7 @@ export function createFakeServer() {
       return { data: null };
     }
     if (table === 'group_messages') {
+      if (api.no224 && (/pinned|enc|event|rsvps/.test(p.columns || '') || (p.row && ('enc' in p.row || 'event' in p.row)))) return { error: { code: '42703', message: 'column group_messages.enc does not exist' } };
       if (api.no223 && (/reply_to|poll/.test(p.columns || '') || (p.row && ('poll' in p.row || 'reply_to' in p.row)))) return { error: { code: '42703', message: 'column group_messages.reply_to does not exist' } };
       if (api.no222) return { error: { code: 'PGRST205', message: "Could not find the table 'public.group_messages' in the schema cache" } };
       const mine = g => { const x = db.groups.find(y => y.id === g); return x && x.members.find(m => m.id === uid && m.status === 'joined'); };
@@ -414,7 +449,7 @@ export function createFakeServer() {
         const r = p.row;
         if (r.sender_id !== uid || !mine(r.group_id) || (r.media_path && !r.media_path.startsWith(`${uid}/g-${r.group_id}/`))) return rls;
         if (db.group_messages.some(m => m.id === r.id)) return { error: { code: '23505', message: 'duplicate key' } };
-        const m = { id: r.id, group_id: r.group_id, sender_id: uid, body: r.body ?? null, media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick(), reply_to: r.reply_to ?? null, reactions: {}, deleted: false, poll: r.poll ? { ...r.poll, closed: false } : null, votes: {} };
+        const m = { id: r.id, group_id: r.group_id, sender_id: uid, body: r.body ?? null, media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick(), reply_to: r.reply_to ?? null, reactions: {}, deleted: false, poll: r.poll ? { ...r.poll, closed: false } : null, votes: {}, enc: r.enc ?? null, pinned: false, event: r.event ?? null, rsvps: {} };
         db.group_messages.push(m);
         emit('group_messages', 'INSERT', out(m));
         return { data: null };
@@ -537,6 +572,7 @@ export function createFakeServer() {
       }
     }
     if (table === 'messages') {
+      if (api.no224 && (/pinned|enc/.test(p.columns || '') || (p.row && 'enc' in p.row))) return { error: { code: '42703', message: 'column messages.enc does not exist' } };
       if (api.no223 && (/reply_to/.test(p.columns || '') || (p.row && 'reply_to' in p.row))) return { error: { code: '42703', message: 'column messages.reply_to does not exist' } };
       const fresh = m => Date.parse(m.created_at) > Date.now() - WEEK;   // notes last 7 days
       const visible = m => (m.sender_id === uid || m.recipient_id === uid) && mutual(m.sender_id, m.recipient_id) && fresh(m);
@@ -554,7 +590,8 @@ export function createFakeServer() {
         if (r.media_path && !r.media_path.startsWith(`${r.sender_id}/${r.recipient_id}/`)) return rls;
         if (db.messages.some(m => m.id === r.id)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "messages_pkey"' } };
         const m = { id: r.id, sender_id: r.sender_id, recipient_id: r.recipient_id, body: r.body ?? null,
-          media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick(), read_at: null, reply_to: r.reply_to ?? null, reactions: {}, deleted: false };
+          media_path: r.media_path ?? null, media_type: r.media_type ?? null, created_at: tick(), read_at: null, reply_to: r.reply_to ?? null, reactions: {}, deleted: false, enc: r.enc ?? null, pinned: false };
+        if (m.body == null && m.media_path == null && m.enc == null) return { error: { code: '23514', message: 'check constraint' } };
         db.messages.push(m);
         emit('messages', 'INSERT', out(m));
         return { data: null };

@@ -1,4 +1,4 @@
--- Hustl update 2.23 (study sets, replies, reactions, deleting, polls, tasks for friends, challenges, profile pictures; voice notes, group chats, evening check-in, reporting AI answers; day plans, shared lists, streak board; category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.24 (end-to-end encryption, pins, events, challenge photos; study sets, replies, reactions, deleting, polls, tasks for friends, challenges, profile pictures; voice notes, group chats, evening check-in, reporting AI answers; day plans, shared lists, streak board; category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -2438,5 +2438,262 @@ do $$ begin
     alter publication supabase_realtime add table public.study_decks;
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------
+-- END-TO-END ENCRYPTION — each device has its own key pair; only the public half is kept here. A message (and its photo or
+-- voice note) is locked on the sender's phone with a new key, and that key is locked for each device of the people in the
+-- chat. The server only ever sees enc = { v, epk, iv, ct, keys: { device: wrapped key }, media_iv? }, never the words.
+-- ---------------------------------------------------------------------
+create table if not exists public.device_keys (
+  device_id  uuid primary key,
+  user_id    uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  pub        text not null check (char_length(pub) between 80 and 120 and pub ~ '^[A-Za-z0-9+/]+={0,2}$'),   -- raw P-256 public key, base64
+  created_at timestamptz not null default now(),
+  seen_at    timestamptz not null default now()
+);
+create index if not exists device_keys_user_idx on public.device_keys (user_id);
+alter table public.device_keys enable row level security;
+revoke all on public.device_keys from public, anon, authenticated;
+grant select on public.device_keys to authenticated;
+drop policy if exists "device_keys: people I know" on public.device_keys;
+create policy "device_keys: people I know" on public.device_keys for select to authenticated using (public.sees_picture(user_id));
+
+-- This device's public key: added, or seen again. Up to 10 devices; ones not seen for 90 days are dropped.
+create or replace function public.device_key_save(p_device uuid, p_pub text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if exists (select 1 from public.device_keys where device_id = p_device and user_id <> me) then raise exception 'not allowed' using errcode = '42501'; end if;
+  delete from public.device_keys where user_id = me and seen_at < now() - interval '90 days';
+  if exists (select 1 from public.device_keys where device_id = p_device) then
+    update public.device_keys set seen_at = now() where device_id = p_device and pub = p_pub;
+    if not found then raise exception 'key changed' using errcode = '42501'; end if;   -- a device keeps its key; a new key is a new device
+    return;
+  end if;
+  if (select count(*) from public.device_keys where user_id = me) >= 10 then
+    delete from public.device_keys where device_id = (select device_id from public.device_keys where user_id = me order by seen_at limit 1);
+  end if;
+  insert into public.device_keys (device_id, user_id, pub) values (p_device, me, p_pub);
+end $$;
+create or replace function public.device_key_drop(p_device uuid)
+returns void language sql security definer set search_path = '' as $$
+  delete from public.device_keys where device_id = p_device and user_id = auth.uid();
+$$;
+revoke all on function public.device_key_save(uuid, text) from public, anon;
+revoke all on function public.device_key_drop(uuid) from public, anon;
+grant execute on function public.device_key_save(uuid, text) to authenticated;
+grant execute on function public.device_key_drop(uuid) to authenticated;
+
+create or replace function public.enc_ok(e jsonb)
+returns boolean language sql immutable set search_path = '' as $$
+  select e is null or (jsonb_typeof(e) = 'object' and char_length(e::text) <= 30000 and (e ->> 'v') = '1'
+    and jsonb_typeof(e -> 'keys') = 'object' and jsonb_typeof(e -> 'ct') = 'string' and jsonb_typeof(e -> 'iv') = 'string' and jsonb_typeof(e -> 'epk') = 'string');
+$$;
+revoke all on function public.enc_ok(jsonb) from public, anon;
+grant execute on function public.enc_ok(jsonb) to authenticated, service_role;
+alter table public.messages add column if not exists enc jsonb;
+alter table public.group_messages add column if not exists enc jsonb;
+alter table public.messages drop constraint if exists messages_enc_check;
+alter table public.messages add constraint messages_enc_check check (public.enc_ok(enc));
+alter table public.group_messages drop constraint if exists group_messages_enc_check;
+alter table public.group_messages add constraint group_messages_enc_check check (public.enc_ok(enc));
+alter table public.messages drop constraint if exists messages_something_check;
+alter table public.messages add constraint messages_something_check check (deleted or body is not null or media_path is not null or enc is not null);
+alter table public.group_messages drop constraint if exists group_messages_something_check;
+alter table public.group_messages add constraint group_messages_something_check check (deleted or body is not null or media_path is not null or enc is not null);
+
+-- ---------------------------------------------------------------------
+-- GROUP EVENTS — a date, a place and who is coming. The title is the message; event = { at, place }; rsvps = { user: yes|maybe|no }.
+-- ---------------------------------------------------------------------
+alter table public.group_messages add column if not exists event jsonb;
+alter table public.group_messages add column if not exists rsvps jsonb not null default '{}'::jsonb;
+-- ---------------------------------------------------------------------
+-- PINNED MESSAGES — either person in a chat, or anyone in a group, can pin one.
+-- ---------------------------------------------------------------------
+alter table public.messages add column if not exists pinned boolean not null default false;
+alter table public.group_messages add column if not exists pinned boolean not null default false;
+create or replace function public.message_pin(p_id uuid, p_on boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  update public.messages m set pinned = coalesce(p_on, false)
+  where m.id = p_id and not m.deleted and (m.sender_id = me or m.recipient_id = me) and m.created_at > now() - interval '7 days' and public.is_mutual(m.sender_id, m.recipient_id);
+  if found then return; end if;
+  update public.group_messages m set pinned = coalesce(p_on, false)
+  where m.id = p_id and not m.deleted and m.created_at > now() - interval '7 days' and m.created_at >= public.group_since(m.group_id) and not public.group_hides(m.sender_id);
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+end $$;
+revoke all on function public.message_pin(uuid, boolean) from public, anon;
+grant execute on function public.message_pin(uuid, boolean) to authenticated;
+
+-- A new message starts unpinned, whatever a client sends; deleting clears what it locked away.
+create or replace function public.messages_before_insert()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  new.created_at := now();   -- server time, never the client's
+  new.read_at := null; new.reactions := '{}'::jsonb; new.deleted := false; new.pinned := false;
+  return new;
+end $$;
+create or replace function public.group_messages_before_insert()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  new.created_at := now();   -- server time, never the client's
+  new.reactions := '{}'::jsonb; new.votes := '{}'::jsonb; new.deleted := false; new.pinned := false; new.rsvps := '{}'::jsonb;
+  if new.poll is not null then new.poll := jsonb_build_object('options', new.poll -> 'options', 'multi', coalesce(new.poll -> 'multi' = 'true'::jsonb, false), 'closed', false); end if;
+  if (select count(*) from public.group_messages where sender_id = new.sender_id and created_at > now() - interval '1 minute') >= 40 then
+    raise exception 'slow down' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+revoke all on function public.group_messages_before_insert() from public, anon, authenticated;
+
+alter table public.group_messages drop constraint if exists group_messages_event_check;
+alter table public.group_messages add constraint group_messages_event_check check (event is null or (jsonb_typeof(event) = 'object' and char_length(event::text) <= 600
+  and (event ->> 'at') ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}' and (event -> 'place' is null or jsonb_typeof(event -> 'place') = 'string') and (body is not null or deleted)));
+-- (recreated, so the trigger above can set rsvps)
+create or replace function public.group_rsvp(p_id uuid, p_answer text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_answer is not null and p_answer not in ('yes', 'maybe', 'no') then raise exception 'invalid answer' using errcode = '22023'; end if;
+  update public.group_messages m set rsvps = case when p_answer is null then m.rsvps - me::text else m.rsvps || jsonb_build_object(me::text, p_answer) end
+  where m.id = p_id and m.event is not null and not m.deleted and m.created_at > now() - interval '7 days' and m.created_at >= public.group_since(m.group_id) and not public.group_hides(m.sender_id);
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+end $$;
+revoke all on function public.group_rsvp(uuid, text) from public, anon;
+grant execute on function public.group_rsvp(uuid, text) to authenticated;
+create or replace function public.message_delete(p_id uuid)
+returns text language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); f text;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select media_path into f from public.messages where id = p_id and sender_id = me for update;
+  if found then
+    update public.messages set deleted = true, body = null, media_path = null, media_type = null, reply_to = null, reactions = '{}'::jsonb, enc = null, pinned = false where id = p_id;
+    return f;
+  end if;
+  select media_path into f from public.group_messages where id = p_id and sender_id = me for update;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+  update public.group_messages set deleted = true, body = null, media_path = null, media_type = null, reply_to = null, reactions = '{}'::jsonb, poll = null, votes = '{}'::jsonb,
+    enc = null, pinned = false, event = null, rsvps = '{}'::jsonb where id = p_id;
+  return f;
+end $$;
+
+-- Notifications can't say what a locked message says.
+create or replace function public.claim_message_pushes(p_sender uuid default null)
+returns table (sender_id uuid, recipient_id uuid, sender_name text, body text, photo boolean, preview boolean)
+language sql security definer set search_path = '' as $$
+  with fresh as (
+    insert into public.message_pushes (message_id)
+    select m.id from public.messages m
+    where m.created_at > now() - interval '10 minutes' and m.read_at is null and not m.deleted and (p_sender is null or m.sender_id = p_sender)
+      and public.is_mutual(m.sender_id, m.recipient_id)
+    on conflict do nothing
+    returning message_id
+  )
+  select m.sender_id, m.recipient_id, p.display_name,
+    left(case when m.enc is not null then '🔒 New message' else coalesce(m.body, case when m.media_type = 'audio' then '🎤 Voice note' end) end, 300), m.media_path is not null and m.enc is null, coalesce(n.preview, true)
+  from fresh f join public.messages m on m.id = f.message_id join public.profiles p on p.id = m.sender_id
+  left join public.notify_prefs n on n.user_id = m.recipient_id
+  where coalesce(n.chat, true) order by m.created_at;
+$$;
+create or replace function public.claim_group_pushes(p_sender uuid default null)
+returns table (group_id uuid, group_name text, icon text, recipient_id uuid, sender_name text, body text, kind text, preview boolean)
+language sql security definer set search_path = '' as $$
+  with fresh as (
+    insert into public.group_message_pushes (message_id)
+    select m.id from public.group_messages m
+    where m.created_at > now() - interval '10 minutes' and not m.deleted and (p_sender is null or m.sender_id = p_sender)
+    on conflict do nothing
+    returning message_id
+  ), asked as (
+    update public.group_members q set told = true where q.status = 'invited' and not q.told and q.at > now() - interval '1 hour' returning q.group_id, q.user_id
+  )
+  select g.id, g.name, g.icon, r.user_id, p.display_name,
+    left(case when m.enc is not null then '🔒 New message' when m.poll is not null then '📊 ' || m.body when m.event is not null then '📅 ' || m.body
+      else coalesce(m.body, case when m.media_type = 'audio' then '🎤 Voice note' else '📷 Photo' end) end, 300), 'message', coalesce(n.preview, true)
+  from fresh f join public.group_messages m on m.id = f.message_id join public.group_chats g on g.id = m.group_id join public.profiles p on p.id = m.sender_id
+  join public.group_members r on r.group_id = m.group_id and r.user_id <> m.sender_id and r.status = 'joined' and not r.muted and r.at <= m.created_at and r.read_at < m.created_at
+  left join public.notify_prefs n on n.user_id = r.user_id
+  where coalesce(n.chat, true) and not public.is_blocked(r.user_id, m.sender_id)
+  union all
+  select g.id, g.name, g.icon, a.user_id, p.display_name, null, 'invite', coalesce(n.preview, true)
+  from asked a join public.group_chats g on g.id = a.group_id join public.profiles p on p.id = g.owner_id left join public.notify_prefs n on n.user_id = a.user_id
+  where coalesce(n.chat, true) and not public.is_blocked(a.user_id, g.owner_id);
+$$;
+
+-- Reporting with locked messages: the server can't read them, so the reporter's phone sends what it shows (marked as such).
+create or replace function public.report_user(p_id uuid, p_reason text, p_details text, p_include boolean, p_messages jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare r jsonb; extra jsonb;
+begin
+  r := public.report_user(p_id, p_reason, p_details, p_include);
+  if (r ->> 'ok')::boolean and p_include and jsonb_typeof(p_messages) = 'array' then
+    select coalesce(jsonb_agg(jsonb_build_object('from', case when x ->> 'from' = 'reported' then 'reported' else 'reporter' end, 'at', left(x ->> 'at', 40), 'text', left(x ->> 'text', 2000), 'phone', true)), '[]'::jsonb)
+      into extra from (select value as x from jsonb_array_elements(p_messages) limit 30) q where jsonb_typeof(x) = 'object';
+    update public.reports set messages = messages || extra
+    where id = (select id from public.reports where reporter_id = auth.uid() and reported_id = p_id order by created_at desc limit 1);
+  end if;
+  return r;
+end $$;
+revoke all on function public.report_user(uuid, text, text, boolean, jsonb) from public, anon;
+grant execute on function public.report_user(uuid, text, text, boolean, jsonb) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- CHALLENGE PHOTOS — one photo for a ticked day; seen by the others in the challenge; gone after 7 days, like chat photos.
+-- Files: {me}/c-{challenge}/{day}-{random}.jpg in "chat-media".
+-- ---------------------------------------------------------------------
+alter table public.challenge_days add column if not exists photo text;
+create or replace function public.challenge_media_ok(object_name text, writing boolean)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+declare parts text[] := storage.foldername(object_name); s uuid; c uuid;
+begin
+  if auth.uid() is null or coalesce(array_length(parts, 1), 0) <> 2 or left(parts[2], 2) <> 'c-' then return false; end if;
+  begin s := parts[1]::uuid; c := substring(parts[2] from 3)::uuid; exception when others then return false; end;
+  if writing and s <> auth.uid() then return false; end if;
+  return exists (select 1 from public.challenge_members m where m.challenge_id = c and m.user_id = auth.uid() and m.status = 'joined')
+    and exists (select 1 from public.challenge_members m where m.challenge_id = c and m.user_id = s and m.status = 'joined')
+    and (s = auth.uid() or not public.is_blocked(auth.uid(), s));
+end $$;
+revoke all on function public.challenge_media_ok(text, boolean) from public, anon;
+grant execute on function public.challenge_media_ok(text, boolean) to authenticated;
+drop policy if exists "chat-media: read challenge" on storage.objects;
+create policy "chat-media: read challenge" on storage.objects for select to authenticated
+  using (bucket_id = 'chat-media' and created_at > now() - interval '7 days' and public.challenge_media_ok(name, false));
+drop policy if exists "chat-media: upload challenge" on storage.objects;
+create policy "chat-media: upload challenge" on storage.objects for insert to authenticated
+  with check (bucket_id = 'chat-media' and public.challenge_media_ok(name, true));
+create or replace function public.challenge_photo(p_id uuid, p_day date, p_path text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); pre text := auth.uid()::text || '/c-' || p_id::text || '/' || to_char(p_day, 'YYYY-MM-DD') || '-';
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_path is not null and (left(p_path, length(pre)) <> pre or substr(p_path, length(pre) + 1) !~ '^[A-Za-z0-9]{1,16}[.]jpg$') then raise exception 'invalid photo' using errcode = '22023'; end if;
+  update public.challenge_days set photo = p_path where challenge_id = p_id and user_id = me and day = p_day;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+end $$;
+revoke all on function public.challenge_photo(uuid, date, text) from public, anon;
+grant execute on function public.challenge_photo(uuid, date, text) to authenticated;
+create or replace function public.my_challenges()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(z.j order by z.starts_on desc, z.created_at desc), '[]'::jsonb) from (
+    select c.starts_on, c.created_at, case when m.status = 'invited' then
+      jsonb_build_object('id', c.id, 'name', c.name, 'icon', c.icon, 'starts_on', c.starts_on, 'days', c.days, 'status', 'invited', 'owner', jsonb_build_object('id', c.owner_id, 'name', o.display_name))
+    else
+      jsonb_build_object('id', c.id, 'name', c.name, 'icon', c.icon, 'starts_on', c.starts_on, 'days', c.days, 'status', 'joined', 'mine', c.owner_id = auth.uid(), 'owner', jsonb_build_object('id', c.owner_id, 'name', o.display_name),
+        'people', (select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.display_name, 'status', q.status,
+            'done', (select coalesce(jsonb_agg(d.day order by d.day), '[]'::jsonb) from public.challenge_days d where d.challenge_id = c.id and d.user_id = p.id),
+            'photos', (select coalesce(jsonb_object_agg(d.day, d.photo), '{}'::jsonb) from public.challenge_days d where d.challenge_id = c.id and d.user_id = p.id and d.photo is not null and d.day > current_date - 8))
+            order by (p.id = c.owner_id) desc, p.display_name)
+          from public.challenge_members q join public.profiles p on p.id = q.user_id where q.challenge_id = c.id and q.status <> 'out' and (p.id = auth.uid() or not public.is_blocked(auth.uid(), p.id))))
+    end as j
+    from public.challenge_members m join public.challenges c on c.id = m.challenge_id join public.profiles o on o.id = c.owner_id
+    where m.user_id = auth.uid() and c.starts_on + c.days > current_date - 60 and (m.status = 'joined' or m.status = 'invited' and not public.is_blocked(auth.uid(), c.owner_id))
+    limit 80
+  ) z;
+$$;
 
 notify pgrst, 'reload schema';

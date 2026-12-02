@@ -1,8 +1,8 @@
 /* Hustl service worker — cache-first app shell, versioned cache.
    Bump VERSION on every deploy so clients pick up the new files (and the ?v= tags in index.html: tests/version.mjs checks they match). */
-const VERSION = 'hustl-v2.23.0';
+const VERSION = 'hustl-v2.24.0';
 const ASSETS = [
-  './', './index.html', './privacy.html', './terms.html', './delete.html', './lang/ta.json', './lang/hi.json', './lang/te.json', './styles.css', './i18n.js', './app.js', './sync.js', './vnote.js', './talk.js', './pics.js', './chat.js', './groups.js', './ai.js', './money.js', './goals.js', './split.js', './account.js', './summary.js', './evening.js', './report.js', './tour.js', './notify.js', './calendar.js', './planner.js', './voice.js', './lists.js', './streaks.js', './speak.js', './study.js', './give.js', './challenges.js', './focus.js', './search.js', './lock.js', './config.js',
+  './', './index.html', './privacy.html', './terms.html', './delete.html', './lang/ta.json', './lang/hi.json', './lang/te.json', './styles.css', './i18n.js', './app.js', './sync.js', './vnote.js', './e2e.js', './qr.js', './invite.js', './talk.js', './pics.js', './chat.js', './groups.js', './ai.js', './money.js', './goals.js', './split.js', './account.js', './summary.js', './evening.js', './report.js', './tour.js', './notify.js', './calendar.js', './planner.js', './voice.js', './lists.js', './streaks.js', './speak.js', './study.js', './give.js', './challenges.js', './focus.js', './search.js', './lock.js', './config.js',
   './manifest.webmanifest', './vendor/supabase.js',
   './fonts/playfair.woff2', './fonts/playfair-italic.woff2', './fonts/special-elite.woff2', './fonts/caveat.woff2', './fonts/inter.woff2',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png', './icons/favicon.png',

@@ -5,14 +5,16 @@
 (() => {
   'use strict';
   const $ = s => document.querySelector(s);
-  const ICONS = ['💬', '👨‍👩‍👧', '📚', '💼', '🏠', '🎉', '⚽', '🎵', '✈️', '❤️'], BASE = 'id,group_id,sender_id,body,media_path,media_type,created_at', MORE = ',reply_to,reactions,deleted,poll,votes', KEEP = 500, TTL = 7 * 864e5, BUCKET = 'chat-media', MAX_LEN = 4000;
-  let noTalk = false;   // a database from before replies, reactions and polls
+  const ICONS = ['💬', '👨‍👩‍👧', '📚', '💼', '🏠', '🎉', '⚽', '🎵', '✈️', '❤️'], BASE = 'id,group_id,sender_id,body,media_path,media_type,created_at', MORE = ',reply_to,reactions,deleted,poll,votes', NEW = ',pinned,enc,event,rsvps', KEEP = 500, TTL = 7 * 864e5, BUCKET = 'chat-media', MAX_LEN = 4000;
+  let noTalk = false, noE2E = false;   // a database from before replies, reactions and polls
   let H = null, S = null, uid = null, groups = [], msgs = [], state = 'none', loading = null, rerun = false, live = null, busy = false, openId = null, icon = ICONS[0], making = null, flushing = false, reporting = null, wanted = null, drawVn = () => {};
   const els = { sec: $('#groupsSec'), list: $('#groupsList'), add: $('#groupNew'), note: $('#groupsNote'),
     dlg: $('#groupDlg'), title: $('#groupTitle'), close: $('#groupClose'), people: $('#groupPeople'), notes: $('#groupNotes'), form: $('#groupForm'), text: $('#groupText'), photo: $('#groupPhoto'), pick: $('#groupPick'), vn: $('#groupVn'), send: $('#groupSend'),
     nDlg: $('#groupNewDlg'), nForm: $('#groupNewForm'), nTitle: $('#groupNewTitle'), nName: $('#groupName'), nIcons: $('#groupIcons'), nMsg: $('#groupNewMsg'), nSave: $('#groupNewSave'), nCancel: $('#groupNewCancel'),
     pDlg: $('#groupPeopleDlg'), pList: $('#groupPeopleList'), pBox: $('#groupInviteBox'), pFriends: $('#groupFriends'), pNone: $('#groupFriendsNone'), mute: $('#groupMute'), rename: $('#groupRename'), leave: $('#groupLeave'), pClose: $('#groupPeopleClose'),
     poll: $('#groupPoll'), pollDlg: $('#pollDlg'), pollForm: $('#pollForm'), pollQ: $('#pollQ'), pollOpts: $('#pollOpts'), pollMore: $('#pollMore'), pollMulti: $('#pollMulti'), pollMsg: $('#pollMsg'), pollCancel: $('#pollCancel'),
+    addBtn: $('#groupAdd'), addMenu: $('#groupAddMenu'), addEvent: $('#groupEvent'), addClose: $('#groupAddClose'), findBtn: $('#groupFind'),
+    evDlg: $('#eventDlg'), evForm: $('#eventForm'), evTitle: $('#eventTitle'), evDay: $('#eventDay'), evTime: $('#eventTime'), evPlace: $('#eventPlace'), evMsg: $('#eventMsg'), evCancel: $('#eventCancel'),
     view: $('#photoView'), viewImg: $('#photoViewImg') };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };   // text, never HTML
   const iso = v => (v ? new Date(v).toISOString() : null);
@@ -23,7 +25,11 @@
   /* ---------------- Keeping and loading ---------------- */
   const keep = () => (uid ? H.store.set('groups:' + uid, { groups, msgs: msgs.slice(-KEEP) }) : null);
   const cleanMsg = m => (m && typeof m.id === 'string' && typeof m.group_id === 'string' && m.created_at ? { id: m.id, group_id: m.group_id, sender_id: m.sender_id, body: m.body == null ? null : String(m.body), media_path: m.media_path || null, media_type: ['image', 'audio'].includes(m.media_type) ? m.media_type : null, created_at: iso(m.created_at),
-    reply_to: m.reply_to || null, reactions: window.HustlTalk.cleanReactions(m.reactions), deleted: !!m.deleted, poll: cleanPoll(m.poll), votes: cleanVotes(m.votes) } : null);
+    reply_to: m.reply_to || null, reactions: window.HustlTalk.cleanReactions(m.reactions), deleted: !!m.deleted, poll: cleanPoll(m.poll), votes: cleanVotes(m.votes),
+    pinned: !!m.pinned, e2e: !!m.e2e, unreadable: !!m.unreadable, mkey: m.mkey || null, miv: m.miv || null, event: cleanEvent(m.event), rsvps: cleanRsvps(m.rsvps) } : null);
+  const cleanEvent = e => (e && typeof e.at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(e.at) && !isNaN(Date.parse(e.at)) ? { at: e.at.slice(0, 40), place: String(e.place || '').slice(0, 120) } : null);
+  const cleanRsvps = v => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, a]) => ['yes', 'maybe', 'no'].includes(a))) : {});
+  const keepWords = (m, old) => (m && m.unreadable && old && old.body && !old.unreadable ? { ...m, body: old.body, unreadable: false, mkey: old.mkey, miv: old.miv } : m);
   const cleanPoll = p => (p && Array.isArray(p.options) && p.options.length >= 2 ? { options: p.options.slice(0, 10).map(o => String(o).slice(0, 100)), multi: !!p.multi, closed: !!p.closed } : null);
   const cleanVotes = v => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, c]) => Array.isArray(c)).map(([k, c]) => [k, c.filter(Number.isInteger)])) : {});
   const cleanGroups = v => (Array.isArray(v) ? v : []).filter(g => g && typeof g.id === 'string' && g.name).map(g => ({ id: g.id, name: String(g.name).slice(0, 40), icon: ICONS.includes(g.icon) ? g.icon : ICONS[0], status: g.status === 'joined' ? 'joined' : 'invited', mine: !!g.mine, muted: !!g.muted, since: iso(g.since), read_at: iso(g.read_at) || new Date(0).toISOString(),
@@ -52,12 +58,14 @@
           for (const g of groups) if (was.get(g.id) > g.read_at) g.read_at = was.get(g.id);   // read here a moment ago
           if (groups.some(g => g.status === 'joined')) {
             const page = cols => S.client.from('group_messages').select(cols).gt('created_at', new Date(Date.now() - TTL).toISOString()).order('created_at', { ascending: false }).limit(KEEP);
-            let { data: rows, error: e2 } = await page(noTalk ? BASE : BASE + MORE);
+            let { data: rows, error: e2 } = await page(noTalk ? BASE : BASE + MORE + (noE2E ? '' : NEW));
+            if (e2 && !noTalk && !noE2E && /pinned|enc|event|rsvps/.test(e2.message || '')) { noE2E = true; ({ data: rows, error: e2 } = await page(BASE + MORE)); }
             if (e2 && !noTalk && /reply_to|reactions|deleted|poll|votes/.test(e2.message || '')) { noTalk = true; ({ data: rows, error: e2 } = await page(BASE)); }
             if (who !== uid) continue;
             if (e2) { state = 'failed'; continue; }
-            const got = new Set(rows.map(m => m.id));
-            msgs = [...rows.map(cleanMsg).filter(Boolean), ...msgs.filter(m => m.status && !got.has(m.id) && get(m.group_id))].sort(byTime);
+            const got = new Set(rows.map(m => m.id)), had = new Map(msgs.map(m => [m.id, m]));
+            await window.HustlE2E.openAll(rows);
+            msgs = [...rows.map(r => keepWords(cleanMsg(r), had.get(r.id))).filter(Boolean), ...msgs.filter(m => m.status && !got.has(m.id) && get(m.group_id))].sort(byTime);
           } else msgs = [];
           state = 'ok';
           if (window.HustlPics) window.HustlPics.want(groups.flatMap(g => g.people).filter(p => p.status === 'joined' && p.id !== uid && !window.HustlChat.people.some(x => x.id === p.id)).map(p => ({ id: p.id })));
@@ -68,8 +76,10 @@
   }
   function goLive() {
     if (live || !uid || typeof S.client.channel !== 'function') return;
-    live = S.client.channel('hustl-groups-' + uid).on('postgres_changes', { event: '*', schema: 'public', table: 'group_messages' }, ({ new: r }) => {
-      const m = cleanMsg(r), g = m && get(m.group_id);   // (the server only sends what I may read)
+    live = S.client.channel('hustl-groups-' + uid).on('postgres_changes', { event: '*', schema: 'public', table: 'group_messages' }, async ({ new: r }) => {
+      if (r && r.enc) await window.HustlE2E.openAll([r]);
+      const m0 = cleanMsg(r), g = m0 && get(m0.group_id);
+      const m = m0 && keepWords(m0, msgs.find(x => x.id === m0.id));   // (the server only sends what I may read)
       if (!g) { if (m) refresh(); return; }
       const i = msgs.findIndex(x => x.id === m.id);
       if (i >= 0) msgs[i] = m; else { msgs.push(m); msgs.sort(byTime); }
@@ -81,7 +91,7 @@
   function stopLive() { if (live) { S.client.removeChannel(live); live = null; } }
 
   const nameOf = (g, id) => (id === uid ? 'You' : (g.people.find(p => p.id === id) || {}).name || 'Someone');
-  const preview = m => (m.deleted ? '🗑 Message deleted' : m.poll ? '📊 ' + String(m.body || '').slice(0, 80) : m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.media_type === 'audio' ? '🎤 Voice note' : '📷 Photo');
+  const preview = m => (m.deleted ? '🗑 Message deleted' : m.unreadable ? '🔒 Message' : m.event ? '📅 ' + String(m.body || '').slice(0, 80) : m.poll ? '📊 ' + String(m.body || '').slice(0, 80) : m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.media_type === 'audio' ? '🎤 Voice note' : '📷 Photo');
   const unreadIn = g => msgs.filter(m => m.group_id === g.id && m.sender_id !== uid && !m.deleted && m.created_at > g.read_at).length;
   const unread = () => groups.reduce((n, g) => n + (g.status === 'invited' ? 1 : g.muted ? 0 : unreadIn(g)), 0);
   async function markRead() {
@@ -98,11 +108,11 @@
 
   /* ---------------- Sending ---------------- */
   const blobKey = id => 'chatblob:' + id;
-  async function queue(g, { body = null, blob = null, type = null, ext = '', secs = 0, poll = null }) {
-    const id = H.uuid(), m = { id, group_id: g.id, sender_id: uid, body, media_type: type, created_at: new Date().toISOString(), status: 'pending', reply_to: poll ? null : reply.id, reactions: {}, deleted: false, poll, votes: {},
+  async function queue(g, { body = null, blob = null, type = null, ext = '', secs = 0, poll = null, event = null }) {
+    const id = H.uuid(), m = { id, group_id: g.id, sender_id: uid, body, media_type: type, created_at: new Date().toISOString(), status: 'pending', reply_to: poll ? null : reply.id, reactions: {}, deleted: false, poll, votes: {}, event, rsvps: {},
       media_path: blob ? `${uid}/g-${g.id}/${id}${secs ? '_' + secs : ''}.${ext}` : null };
     if (blob) { local.set(id, URL.createObjectURL(blob)); blobs.set(id, blob); try { await H.store.set(blobKey(id), blob); } catch {} }
-    if (!poll) reply.clear();
+    if (!poll && !event) reply.clear();
     msgs.push(m);
     render({ scroll: true });
     await keep();
@@ -117,15 +127,21 @@
     try {
       for (const m of msgs.filter(x => x.status === 'pending')) {
         if (!get(m.group_id)) { m.status = 'failed'; continue; }
+        if (!m.locking) {   // decided once: locked for everyone in the group, or (if one of them can't open it yet) not. Polls and events aren't locked.
+          const g = get(m.group_id), ids = g.people.filter(p => p.status === 'joined').map(p => p.id);
+          if (!noE2E && !m.poll && !m.event && window.HustlE2E && await window.HustlE2E.ready(ids)) { const r = await window.HustlE2E.lock(m.body || '', ids, !!m.media_path); if (r) { m.enc = r.enc; m.mkey = r.key; m.miv = r.enc.miv || null; m.e2e = true; } }
+          m.locking = m.enc ? 'locked' : 'plain';
+        }
         if (m.media_path && !m.uploaded) {
-          const b = blobs.get(m.id) || await H.store.get(blobKey(m.id), null).catch(() => null);
+          let b = blobs.get(m.id) || await H.store.get(blobKey(m.id), null).catch(() => null);
           if (!(b instanceof Blob)) { m.status = 'failed'; continue; }
+          if (m.mkey && m.miv) b = new Blob([await window.HustlE2E.lockFile(m.mkey, m.miv, await b.arrayBuffer())], { type: b.type });
           const { error } = await S.client.storage.from(BUCKET).upload(m.media_path, b, { contentType: b.type.split(';')[0] || 'image/jpeg', upsert: false });
           const why = error ? `${error.statusCode || ''} ${error.message || ''}` : '';
           if (error && !/409|exists|duplicate/i.test(why)) { if (/403|security|policy|unauthori[sz]ed|mime|415/i.test(why)) { m.status = 'failed'; continue; } break; }
           m.uploaded = true;
         }
-        const { error } = await S.client.from('group_messages').insert({ id: m.id, group_id: m.group_id, sender_id: m.sender_id, body: m.body, media_path: m.media_path, media_type: m.media_type, ...(m.reply_to && !noTalk ? { reply_to: m.reply_to } : {}), ...(m.poll ? { poll: m.poll } : {}) });
+        const { error } = await S.client.from('group_messages').insert({ id: m.id, group_id: m.group_id, sender_id: m.sender_id, body: m.enc ? null : m.body, media_path: m.media_path, media_type: m.media_type, ...(m.enc ? { enc: m.enc } : {}), ...(m.event ? { event: m.event } : {}), ...(m.reply_to && !noTalk ? { reply_to: m.reply_to } : {}), ...(m.poll ? { poll: m.poll } : {}) });
         if (who !== uid) return;
         if (error && /reply_to/.test(error.message || '') && m.reply_to) { noTalk = true; m.reply_to = null; break; }
         if (error && (error.code === '23514' || /'poll'|"poll"/.test(error.message || ''))) { m.status = 'failed'; continue; }
@@ -153,6 +169,9 @@
     if (!navigator.onLine) return null;
     const { data, error } = await S.client.storage.from(BUCKET).createSignedUrl(m.media_path, 3600);
     if (error || !data) return null;
+    if (m.mkey && m.miv) {   // locked: fetched and opened here
+      try { const r = await fetch(data.signedUrl); if (!r.ok) return null; const u = URL.createObjectURL(new Blob([await window.HustlE2E.openFile(m, await r.arrayBuffer())], { type: m.media_type === 'audio' ? (/\.m4a$/.test(m.media_path) ? 'audio/mp4' : 'audio/webm') : 'image/jpeg' })); local.set(m.id, u); return u; } catch { return null; }
+    }
     signed.set(m.media_path, { url: data.signedUrl, until: Date.now() + 50 * 60000 });
     return data.signedUrl;
   }
@@ -211,14 +230,14 @@
     if (!get(id)) return;
     const other = openId !== id;
     openId = id;
-    if (other) { els.text.value = ''; grow(); reply.clear(); }
+    if (other) { els.text.value = ''; grow(); reply.clear(); pins.reset(); find.close(); typing = null; if (typer) typer.stop(); typer = window.HustlTalk.typing(S.client, 'typing:g:' + id, uid, x => !!get(id) && get(id).people.some(p => p.id === x && p.status === 'joined'), from => { typing = { from, at: Date.now() }; draw(); setTimeout(draw, 5200); }); }
     if (!els.dlg.open) els.dlg.showModal();
     draw({ scroll: true });
     markRead();
     if (matchMedia('(pointer: fine)').matches) els.text.focus(); else els.close.focus();
   }
   function openWanted() { if (wanted && get(wanted)) { const id = wanted; wanted = null; H.openScreen('chats').then(() => { if (window.HustlLists) window.HustlLists.setTab('chats'); open(id); }); } }
-  function closeAll() { if (window.HustlVnote) window.HustlVnote.stop(); for (const d of [els.pollDlg, els.pDlg, els.nDlg, els.dlg]) if (d.open) d.close(); openId = null; }
+  function closeAll() { if (window.HustlVnote) window.HustlVnote.stop(); if (typer) { typer.stop(); typer = null; } find.close(); for (const d of [els.evDlg, els.addMenu]) if (d && d.open) d.close(); for (const d of [els.pollDlg, els.pDlg, els.nDlg, els.dlg]) if (d.open) d.close(); openId = null; }
   const fmtTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }), fmtDay = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   const photos = new Map();   // loaded images, so redrawing doesn't flicker
   function noteEl(g, m, showName) {
@@ -226,6 +245,7 @@
     li.dataset.id = m.id;
     if (showName) { const n = el('b', 'group-from', nameOf(g, m.sender_id)); const av = T().avatarEl({ id: m.sender_id, display_name: nameOf(g, m.sender_id) }); av.classList.add('tiny'); n.prepend(av); li.append(n); }
     if (m.deleted) li.append(el('p', 'note-body', '🗑 Message deleted'));
+    else if (m.unreadable) { li.classList.add('gone'); li.append(el('p', 'note-body', '🔒 This message can’t be opened on this device (it was sent before this device was set up).')); }
     else if (m.media_type === 'image') {
       li.classList.add('photo');
       const b = el('button', 'polaroid'); b.type = 'button'; b.setAttribute('aria-label', 'Open photo');
@@ -237,9 +257,12 @@
       b.addEventListener('click', () => { const img = b.querySelector('img'); if (img) { els.viewImg.src = img.src; els.viewImg.alt = img.alt; els.view.showModal(); } });
       li.append(b);
     } else if (m.media_type === 'audio') li.append(window.HustlVnote.player(m.id, window.HustlVnote.secsOf(m.media_path), () => urlOf(m)));
-    if (m.body) li.append(el('p', 'note-body', m.poll ? '📊 ' + m.body : m.body));
+    if (m.event && !m.deleted) li.append(eventEl(g, m));
+    else if (m.body) li.append(el('p', 'note-body', m.poll ? '📊 ' + m.body : m.body));
     if (m.poll) li.append(pollEl(g, m));
     const meta = el('span', 'note-meta'), t = el('time', '', fmtTime.format(new Date(m.created_at))); t.dateTime = m.created_at; meta.append(t);
+    if (m.e2e || m.enc) { const k = el('span', 'lock-mark', '🔒'); k.title = 'End-to-end encrypted'; k.setAttribute('aria-label', 'End-to-end encrypted'); meta.append(k); }
+    if (m.pinned) { const k = el('span', '', '📌'); k.setAttribute('aria-label', 'Pinned'); meta.append(k); }
     if (mine && m.status) meta.append(el('span', 'note-status', m.status === 'pending' ? '⏳ waiting to send' : 'Not sent'));
     li.append(meta);
     window.HustlTalk.decorate(li, m, talk);
@@ -248,10 +271,11 @@
   /* ---------------- Replies, reactions, deleting (talk.js), polls ---------------- */
   let reply = { id: null, clear() {} };
   const talk = {
-    get uid() { return uid; }, name: id => nameOf(get(openId) || { people: [] }, id), find: id => msgs.find(m => m.id === id), preview, can: m => !noTalk && !!get(m.group_id),
+    get uid() { return uid; }, name: id => nameOf(get(openId) || { people: [] }, id), find: id => msgs.find(m => m.id === id), preview, can: m => !noTalk && !m.unreadable && !!get(m.group_id),
+    pin: (m, on) => window.HustlTalk.pin(S.client, m, on).then(ok => { if (ok) { const x = talk.find(m.id); if (x) x.pinned = on; pins.reset(); render(); keep(); H.toast(on ? 'Pinned' : 'Unpinned'); } }),
     reply: m => reply.set(m, talk.name(m.sender_id), preview(m)), report: m => { const n = talk.name(m.sender_id); closeAll(); T().report({ id: m.sender_id, display_name: n }); },
     async react(m, e) { const x = talk.find(m.id), was = x && x.reactions; if (!x) return; x.reactions = { ...was }; if (e) x.reactions[uid] = e; else delete x.reactions[uid]; render(); if (!(await window.HustlTalk.react(S.client, m, e))) { x.reactions = was; render(); } keep(); },
-    async remove(m) { if (!(await window.HustlTalk.remove(S.client, m))) return; const x = talk.find(m.id); if (x) Object.assign(x, { deleted: true, body: null, media_path: null, media_type: null, reply_to: null, reactions: {}, poll: null, votes: {} }); await keep(); render(); H.toast('Message deleted'); },
+    async remove(m) { if (!(await window.HustlTalk.remove(S.client, m))) return; const x = talk.find(m.id); if (x) Object.assign(x, { deleted: true, body: null, media_path: null, media_type: null, reply_to: null, reactions: {}, poll: null, votes: {}, event: null, rsvps: {}, pinned: false }); await keep(); render(); H.toast('Message deleted'); },
   };
   function pollEl(g, m) {
     const box = el('div', 'poll'), here = new Set(g.people.map(p => p.id)), votes = Object.entries(m.votes).filter(([id]) => here.has(id) || id === uid), mine = m.votes[uid] || [], total = votes.length;
@@ -295,10 +319,64 @@
     els.pollDlg.close();
     await queue(g, { body: q, poll: { options, multi: els.pollMulti.checked, closed: false } });
   }
+  /* ---------------- Events ---------------- */
+  const fmtWhen = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const RSVP = [['yes', 'Going'], ['maybe', 'Maybe'], ['no', 'Can’t']];
+  function eventEl(g, m) {
+    const box = el('div', 'event-card'), at = new Date(m.event.at), past = at < new Date(), here = new Set(g.people.map(p => p.id)), all = Object.entries(m.rsvps).filter(([id]) => here.has(id) || id === uid), mine = m.rsvps[uid];
+    box.append(el('b', '', m.body), el('span', 'event-when', `📅 ${fmtWhen.format(at)}${past ? ' · over' : ''}`));
+    if (m.event.place) box.append(el('span', 'event-place', `📍 ${m.event.place}`));
+    const row = el('div', 'event-rsvp');
+    for (const [k, w] of RSVP) {
+      const who = all.filter(([, a]) => a === k).map(([id]) => id), b = el('button', 'tag-btn', `${w} ${who.length}`);
+      b.type = 'button'; b.disabled = past || !!m.status; b.setAttribute('aria-pressed', String(mine === k));
+      b.addEventListener('click', () => rsvp(m, mine === k ? null : k));
+      row.append(b);
+      if (who.length && k !== 'no') box.dataset[k] = who.map(id => nameOf(g, id)).join(', ');
+    }
+    box.append(row);
+    const going = all.filter(([, a]) => a === 'yes').map(([id]) => nameOf(g, id));
+    if (going.length) box.append(el('small', 'poll-who', `Going: ${going.join(', ')}`));
+    if (!past && !m.status) { const r = el('button', 'linkish', '⏰ Remind me an hour before'); r.type = 'button'; r.addEventListener('click', () => remind(m)); box.append(r); }
+    return box;
+  }
+  async function rsvp(m, a) {
+    if (!navigator.onLine) return H.toast('You’re offline. Reconnect and try again.');
+    const x = talk.find(m.id), was = x && x.rsvps;
+    if (!x) return;
+    x.rsvps = { ...was }; if (a) x.rsvps[uid] = a; else delete x.rsvps[uid];
+    render();
+    const r = await call('group_rsvp', { p_id: m.id, p_answer: a });
+    if (r !== true) { x.rsvps = was; render(); H.toast(r); }
+    keep();
+  }
+  async function remind(m) {
+    const at = new Date(m.event.at), when = new Date(Math.max(at.getTime() - 3600e3, Date.now() + 60000));
+    const r = await H.addAlarm(m.body.slice(0, 180) + (m.event.place ? ' · ' + m.event.place.slice(0, 40) : ''), when);
+    H.toast(r.error || `⏰ Reminder set for ${fmtWhen.format(when)}`);
+  }
+  function openEvent() {
+    if (noTalk || noE2E) return H.toast('Events aren’t set up on the server yet.');
+    els.evForm.reset(); els.evMsg.textContent = '';
+    const d = new Date(Date.now() + 864e5); d.setHours(18, 0, 0, 0);
+    els.evDay.min = H.dayKey(); els.evDay.value = H.dayKey(d); els.evTime.value = '18:00';
+    els.evDlg.showModal(); els.evTitle.focus();
+  }
+  async function sendEvent() {
+    const g = get(openId), title = els.evTitle.value.trim().replace(/\s+/g, ' ').slice(0, 200), at = new Date(`${els.evDay.value}T${els.evTime.value || '00:00'}`);
+    if (!title) { els.evMsg.textContent = 'What is it?'; els.evTitle.focus(); return; }
+    if (isNaN(at) || at < new Date()) { els.evMsg.textContent = 'Pick a time that hasn’t passed.'; return; }
+    if (!g) return;
+    const off = -at.getTimezoneOffset(), pad = n => String(Math.abs(n)).padStart(2, '0');
+    const iso = `${els.evDay.value}T${els.evTime.value}:00${off >= 0 ? '+' : '-'}${pad(Math.trunc(off / 60))}:${pad(off % 60)}`;
+    els.evDlg.close();
+    await queue(g, { body: title, event: { at: iso, place: els.evPlace.value.trim().replace(/\s+/g, ' ').slice(0, 120) } });
+  }
   function draw(opts = {}) {
     const g = get(openId);
     if (!g) return;
-    els.title.textContent = `${g.icon} ${g.name}`;
+    els.title.textContent = typing && Date.now() - typing.at < 5000 ? `${g.icon} ${nameOf(g, typing.from)} is typing…` : `${g.icon} ${g.name}`;
+    pins.draw(noE2E ? [] : msgs.filter(m => m.group_id === g.id && m.pinned && !m.deleted), preview);
     const near = els.notes.scrollHeight - els.notes.scrollTop - els.notes.clientHeight < 80, list = msgs.filter(m => m.group_id === g.id), out = [el('li', 'ttl-note', `⏳ Notes disappear after 7 days. ${g.people.filter(p => p.status === 'joined').map(p => (p.id === uid ? 'You' : p.name)).join(', ')}`)];
     let day = '', prev = null;
     const today = H.dayKey(), y = new Date(); y.setDate(y.getDate() - 1);
@@ -311,7 +389,9 @@
     if (!list.length) out.push(el('li', 'note-hint', 'Nothing here yet. Say hello 👋'));
     els.notes.replaceChildren(...out);
     if (opts.scroll || near) els.notes.scrollTop = els.notes.scrollHeight;
+    find.again();
   }
+  let pins = { draw() {}, reset() {} }, find = { close() {}, again() {} }, typer = null, typing = null;
   function grow() { els.text.style.height = 'auto'; els.text.style.height = Math.min(els.text.scrollHeight, 160) + 'px'; drawVn(); }
 
   /* ---------------- Asking the server ---------------- */
@@ -400,11 +480,18 @@
     els.form.addEventListener('submit', e => { e.preventDefault(); sendText(); });
     els.text.addEventListener('input', grow);
     els.text.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); els.form.requestSubmit(); } });
-    els.photo.addEventListener('click', () => { els.pick.value = ''; els.pick.click(); });
+    els.photo.addEventListener('click', () => { els.addMenu.close(); els.pick.value = ''; els.pick.click(); });
+    els.addBtn.addEventListener('click', () => els.addMenu.showModal());
+    els.addEvent.addEventListener('click', () => { els.addMenu.close(); openEvent(); });
+    els.addClose.addEventListener('click', () => els.addMenu.close());
+    els.evForm.addEventListener('submit', e => { e.preventDefault(); sendEvent(); });
+    els.evCancel.addEventListener('click', () => els.evDlg.close());
+    els.text.addEventListener('input', () => { if (typer && els.text.value.trim()) typer.ping(); });
+    pins = window.HustlTalk.pinBar(els.notes); find = window.HustlTalk.searchBar(els.notes, els.findBtn);
     els.pick.addEventListener('change', () => sendPhoto(els.pick.files[0]));
     drawVn = window.HustlVnote.attach(els.form, els.text, els.vn, () => !!get(openId), (blob, secs, ext) => { const g = get(openId); if (g) queue(g, { blob, secs, ext, type: 'audio' }); });
     reply = window.HustlTalk.replyBar(els.form, els.text);
-    els.poll.addEventListener('click', openPoll);
+    els.poll.addEventListener('click', () => { els.addMenu.close(); openPoll(); });
     els.pollForm.addEventListener('submit', e => { e.preventDefault(); sendPoll(); });
     els.pollCancel.addEventListener('click', () => els.pollDlg.close());
     els.pollMore.addEventListener('click', () => { const v = pollValues(); if (v.length < 10) { drawPollNew([...v, '']); els.pollOpts.lastElementChild.focus(); } });

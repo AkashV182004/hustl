@@ -219,6 +219,17 @@ Track what you spend each month, in rupees.
 - **Replies, reactions, deleting** (`talk.js`, `message_react`, `message_delete`) and **polls** in groups (`group_vote`).
 - **Tasks for friends** (`give.js`, `task_offers`) and **challenges** (`challenges.js`): nothing is written except through the functions.
 
+## Encryption, pins, finding, typing, events, invitations, challenge photos, colours (2.24)
+
+- **End-to-end encryption** (`e2e.js`, `device_keys`, `enc` on messages): a P-256 key pair per device (the private key can't be
+  exported); each message gets a new AES-GCM key, locked for every device in the chat (ECDH → HKDF). Photos and voice notes are
+  locked with it. A 30-digit code (🔒 Encryption in a chat's ⋮ menu) lets two people check nobody swapped a key. Falls back to
+  unlocked messages for someone whose app has no key yet. Polls, events, reactions and pins aren't locked.
+- **Pins and finding** (`talk.js`), **typing…** (Realtime broadcast, never stored), **events** in groups (`event`, `rsvps`).
+- **Invitations** (`invite.js`, `qr.js`): `?add=<User ID>` links and a QR code made here (`tests/qr.mjs` checks it against the
+  Python `qrcode` library's output, saved in `tests/qr-reference.json`).
+- **Challenge photos** (`challenge_photo`, files `{me}/c-{challenge}/…`, gone after 7 days). **Colours**: Settings → Lighting.
+
 ## Hustl AI (the AI tab)
 An assistant powered by **Google Gemini** (`gemini-3.8-flash`). It sees your tasks and reminders and can add tasks,
 daily tasks and top priorities, tick things off, and set or remove reminders with alarms; every change shows as a card.

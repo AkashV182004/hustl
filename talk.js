@@ -5,7 +5,7 @@
   const $ = s => document.querySelector(s);
   const EMOJI = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
   let open = null;   // { m, ctx }
-  const els = { dlg: $('#msgDlg'), emoji: $('#msgEmoji'), text: $('#msgText'), reply: $('#msgReply'), copy: $('#msgCopy'), speak: $('#msgSpeak'), del: $('#msgDelete'), report: $('#msgReport'), close: $('#msgClose') };
+  const els = { pin: $('#msgPin'), dlg: $('#msgDlg'), emoji: $('#msgEmoji'), text: $('#msgText'), reply: $('#msgReply'), copy: $('#msgCopy'), speak: $('#msgSpeak'), del: $('#msgDelete'), report: $('#msgReport'), close: $('#msgClose') };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };   // text, never HTML
   const H = () => window.Hustl;
   // Only what is expected from the server.
@@ -22,6 +22,7 @@
       b.addEventListener('click', () => { const o = open; els.dlg.close(); o.ctx.react(o.m, was === e ? null : e); });
       return b;
     }));
+    els.pin.hidden = !ctx.pin; els.pin.textContent = m.pinned ? '📌 Unpin' : '📌 Pin';
     els.copy.hidden = !m.body; els.del.hidden = !mine; els.report.hidden = mine || !ctx.report;
     els.speak.hidden = !m.body || !window.HustlSpeak || !window.HustlSpeak.supported;
     els.dlg.showModal();
@@ -88,10 +89,80 @@
   }
   const act = (btn, fn) => btn.addEventListener('click', () => { const o = open; els.dlg.close(); if (o) fn(o.m, o.ctx); });
   act(els.reply, (m, ctx) => ctx.reply(m));
+  act(els.pin, (m, ctx) => ctx.pin(m, !m.pinned));
   act(els.copy, async m => { try { await navigator.clipboard.writeText(m.body); H().toast('Copied'); } catch { H().toast('This phone doesn’t allow copying here.'); } });
   act(els.speak, m => window.HustlSpeak.say(m.body, m.id));
   act(els.del, (m, ctx) => ctx.remove(m));
   act(els.report, (m, ctx) => ctx.report(m));
   els.close.addEventListener('click', () => els.dlg.close());
-  window.HustlTalk = { EMOJI, cleanReactions, decorate, replyBar, remove, react };
+  async function pin(client, m, on) {
+    if (!navigator.onLine) { H().toast('You’re offline. Reconnect and try again.'); return false; }
+    try { const { error } = await client.rpc('message_pin', { p_id: m.id, p_on: on }); if (error) { H().toast('That didn’t work. Please try again.'); return false; } return true; }
+    catch { H().toast('Couldn’t reach the server. Please try again.'); return false; }
+  }
+  // The pinned messages, at the top of a chat. Tap to go to one; with several, each tap shows the next.
+  function pinBar(list) {
+    const bar = el('button', 'pin-bar'), tx = el('span'), n = el('small');
+    let pins = [], i = 0;
+    bar.type = 'button'; bar.hidden = true; bar.append(el('b', '', '📌'), tx, n); list.before(bar);
+    bar.addEventListener('click', () => {
+      const m = pins[i % pins.length], t = m && list.querySelector(`[data-id="${m.id}"]`);
+      if (t) H().flash(t);
+      i++; draw(pins, bar.preview);
+    });
+    function draw(list_, preview) {
+      pins = list_; bar.preview = preview; bar.hidden = !pins.length;
+      if (!pins.length) return;
+      const m = pins[i % pins.length];
+      tx.textContent = preview(m);
+      n.textContent = pins.length > 1 ? `${(i % pins.length) + 1} of ${pins.length}` : '';
+      bar.setAttribute('aria-label', `Pinned: ${preview(m)}. Go to it`);
+    }
+    return { draw, reset() { i = 0; } };
+  }
+  // Find words in the open chat: the messages that have them are marked; ↑ ↓ go from one to the next.
+  function searchBar(list, button) {
+    const bar = el('form', 'find-bar'), inp = el('input', 'field'), count = el('span', 'muted'), up = el('button', 'icon-plain', '↑'), down = el('button', 'icon-plain', '↓'), no = el('button', 'icon-plain', '✕');
+    inp.type = 'search'; inp.placeholder = 'Find in this chat'; inp.setAttribute('aria-label', 'Find in this chat'); inp.autocomplete = 'off'; inp.enterKeyHint = 'search';
+    up.type = down.type = no.type = 'button'; up.setAttribute('aria-label', 'Earlier'); down.setAttribute('aria-label', 'Later'); no.setAttribute('aria-label', 'Close search');
+    bar.hidden = true; bar.append(inp, count, up, down, no); list.before(bar);
+    let hits = [], at = -1;
+    const plain = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    function run(keep = false) {
+      list.querySelectorAll('.hit').forEach(x => x.classList.remove('hit', 'hit-now'));
+      const w = plain(inp.value.trim());
+      hits = w ? [...list.querySelectorAll('.note-msg:not(.gone)')].filter(li => plain([...li.querySelectorAll('.note-body, .poll-opt span, .event-card b')].map(x => x.textContent).join(' ')).includes(w)) : [];
+      hits.forEach(li => li.classList.add('hit'));
+      if (!keep) at = hits.length - 1;
+      at = Math.min(at, hits.length - 1);
+      show();
+    }
+    function show() {
+      count.textContent = inp.value.trim() ? (hits.length ? `${at + 1} of ${hits.length}` : 'None') : '';
+      up.disabled = at <= 0; down.disabled = at < 0 || at >= hits.length - 1;
+      hits.forEach((li, k) => li.classList.toggle('hit-now', k === at));
+      if (hits[at]) hits[at].scrollIntoView({ block: 'center' });
+    }
+    const close = () => { bar.hidden = true; inp.value = ''; run(); button.setAttribute('aria-pressed', 'false'); };
+    inp.addEventListener('input', () => run());
+    bar.addEventListener('submit', e => { e.preventDefault(); if (at > 0) { at--; show(); } });
+    up.addEventListener('click', () => { if (at > 0) { at--; show(); } });
+    down.addEventListener('click', () => { if (at < hits.length - 1) { at++; show(); } });
+    no.addEventListener('click', close);
+    button.addEventListener('click', () => { if (!bar.hidden) return close(); bar.hidden = false; button.setAttribute('aria-pressed', 'true'); inp.focus(); });
+    return { close, again: () => { if (!bar.hidden && inp.value.trim()) run(true); } };
+  }
+  // "typing…": a short signal to the others in the chat (never stored). onTyping(fromId).
+  function typing(client, name, meId, allowed, onTyping) {
+    if (!client || typeof client.channel !== 'function') return { ping() {}, stop() {} };
+    let last = 0, gone = false;
+    const ch = client.channel(name, { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'typing' }, ({ payload }) => { if (!gone && payload && typeof payload.from === 'string' && payload.from !== meId && allowed(payload.from)) onTyping(payload.from); })
+      .subscribe();
+    return {
+      ping() { if (gone || Date.now() - last < 2500) return; last = Date.now(); try { ch.send({ type: 'broadcast', event: 'typing', payload: { from: meId } }); } catch {} },
+      stop() { gone = true; try { client.removeChannel(ch); } catch {} },
+    };
+  }
+  window.HustlTalk = { EMOJI, cleanReactions, decorate, replyBar, remove, react, pin, pinBar, searchBar, typing };
 })();

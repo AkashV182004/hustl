@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.23.0';
+  const APP_VERSION = '2.24.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -1564,10 +1564,17 @@
     els.lamp.setAttribute('aria-label', dark ? 'Switch to daylight mode' : 'Switch to late night mode');
     $$('[data-theme-choice]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.themeChoice === t)));
   }
+  const COLORS = [['amber', 'Amber', '#c8642b'], ['ocean', 'Ocean', '#2f6fa3'], ['forest', 'Forest', '#3f7a46'], ['rose', 'Rose', '#b4466e'], ['plum', 'Plum', '#7a4fa0'], ['slate', 'Slate', '#546170']];
+  function applyColor() {
+    const c = COLORS.some(x => x[0] === state.settings.color) ? state.settings.color : 'amber';
+    if (c === 'amber') delete document.documentElement.dataset.color; else document.documentElement.dataset.color = c;
+    try { localStorage.setItem('hustl:color', c); } catch {}
+    $$('#colorRow [data-color]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.color === c)));
+  }
   async function setSettings(patch) {
     Object.assign(state.settings, patch);
     await store.set('settings', state.settings);
-    applyTheme();
+    applyTheme(); applyColor();
   }
 
   /* ---------------- Navigation ---------------- */
@@ -2150,6 +2157,13 @@
 
     els.lamp.addEventListener('click', () => setSettings({ theme: isDark() ? 'light' : 'dark' }));
     $$('[data-theme-choice]').forEach(b => b.addEventListener('click', () => setSettings({ theme: b.dataset.themeChoice })));
+    $('#colorRow').replaceChildren(...COLORS.map(([k, name, hex]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'color-dot'; b.dataset.color = k; b.setAttribute('role', 'radio'); b.setAttribute('aria-label', name); b.title = name;
+      b.style.setProperty('--c', hex); b.append(document.createElement('i'), Object.assign(document.createElement('span'), { textContent: name }));
+      b.addEventListener('click', () => setSettings({ color: k }));
+      return b;
+    }));
+    applyColor();
     darkMQ.addEventListener?.('change', applyTheme);
     els.sound.addEventListener('change', () => { setSettings({ sound: els.sound.checked }); if (els.sound.checked) sound.strum(); });
 

@@ -6,7 +6,7 @@
   const ICONS = ['🏆', '🚶', '💪', '📚', '🧘', '💧', '🏃', '✍️', '🎸', '🥗'], LENGTHS = [7, 21, 30, 60, 100];
   let H = null, S = null, uid = null, list = [], pending = {}, state = 'none', loading = null, rerun = false, busy = false, openId = null, icon = ICONS[0], newId = null, length = 30, wanted = false;
   // pending: 'challenge|day' → true | false, ticks not sent yet
-  const els = { sec: $('#chalSec'), add: $('#chalNew'), list: $('#chalList'), empty: $('#chalEmpty'), count: $('#chalCount'),
+  const els = { photoIn: $('#chalPhotoIn'), view: $('#photoView'), viewImg: $('#photoViewImg'), sec: $('#chalSec'), add: $('#chalNew'), list: $('#chalList'), empty: $('#chalEmpty'), count: $('#chalCount'),
     dlg: $('#chalDlg'), title: $('#chalTitle'), close: $('#chalClose'), body: $('#chalBody'),
     nDlg: $('#chalNewDlg'), nForm: $('#chalNewForm'), nName: $('#chalName'), nIcons: $('#chalIcons'), nDays: $('#chalDays'), nStart: $('#chalStart'), nMsg: $('#chalMsg'), nSave: $('#chalSave'), nCancel: $('#chalCancel') };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };   // text, never HTML
@@ -17,7 +17,8 @@
   const keep = () => (uid ? H.store.set('challenges:' + uid, { list, pending }) : null);
   const clean = v => (Array.isArray(v) ? v : []).filter(c => c && typeof c.id === 'string' && c.name && isDay(c.starts_on) && c.days >= 3 && c.days <= 100).map(c => ({ id: c.id, name: String(c.name).slice(0, 60), icon: ICONS.includes(c.icon) ? c.icon : ICONS[0], starts_on: c.starts_on, days: Math.round(c.days), status: c.status === 'joined' ? 'joined' : 'invited', mine: !!c.mine,
     owner: { id: String((c.owner && c.owner.id) || ''), name: String((c.owner && c.owner.name) || 'Someone').slice(0, 40) },
-    people: (Array.isArray(c.people) ? c.people : []).filter(p => p && p.id).map(p => ({ id: p.id, name: String(p.name || 'Someone').slice(0, 40), status: p.status === 'joined' ? 'joined' : 'invited', done: (Array.isArray(p.done) ? p.done : []).filter(isDay) })) }));
+    people: (Array.isArray(c.people) ? c.people : []).filter(p => p && p.id).map(p => ({ id: p.id, name: String(p.name || 'Someone').slice(0, 40), status: p.status === 'joined' ? 'joined' : 'invited', done: (Array.isArray(p.done) ? p.done : []).filter(isDay),
+      photos: Object.fromEntries(Object.entries(p.photos && typeof p.photos === 'object' ? p.photos : {}).filter(([k, v]) => isDay(k) && typeof v === 'string' && v.startsWith(p.id + '/c-' + c.id + '/'))) })) }));
   const missing = e => e.code === 'PGRST202' || /could not find|unknown function/i.test(e.message || '');
 
   function refresh() {
@@ -112,7 +113,24 @@
       b.addEventListener('click', () => tick(c, k));
       grid.append(b);
     }
-    out.push(grid, el('h4', '', 'Everyone'));
+    out.push(grid);
+    // photos of the last week
+    const today = H.dayKey(), shots = c.people.filter(p => p.status === 'joined').flatMap(p => Object.entries(p.photos).map(([day, path]) => ({ p, day, path }))).sort((x, y) => y.day.localeCompare(x.day)).slice(0, 30);
+    if (me && canTick(c, today)) { const b = el('button', 'btn ghost small', mine.has(today) && me.photos[today] ? '📷 Change today’s photo' : '📷 Add a photo for today'); b.type = 'button'; b.disabled = busy || !navigator.onLine; b.addEventListener('click', () => { photoFor = c.id; els.photoIn.value = ''; els.photoIn.click(); }); out.push(b); }
+    if (shots.length) {
+      out.push(el('h4', '', 'Photos this week'));
+      const wall = el('div', 'chal-photos');
+      for (const s of shots) {
+        const f = el('figure', 'chal-photo'), b = el('button', 'polaroid'), cap = el('figcaption', '', `${s.p.id === uid ? 'You' : s.p.name} · ${H.dayText(s.day)}`);
+        b.type = 'button'; b.setAttribute('aria-label', `Photo from ${s.p.id === uid ? 'you' : s.p.name}, ${H.dayText(s.day)}`);
+        const wait = el('span', 'ph-wait', '…'); b.append(wait);
+        photoUrl(s.path).then(u => { if (!u) { wait.textContent = navigator.onLine ? 'Gone' : '📷'; return; } const img = new Image(); img.alt = ''; img.onload = () => wait.replaceWith(img); img.src = u; });
+        b.addEventListener('click', () => { const img = b.querySelector('img'); if (img) { els.viewImg.src = img.src; els.viewImg.alt = cap.textContent; els.view.showModal(); } });
+        f.append(b, cap); wall.append(f);
+      }
+      out.push(wall, el('p', 'note', 'Photos disappear after 7 days.'));
+    }
+    out.push(el('h4', '', 'Everyone'));
     const ol = el('ol', 'plain-list'), rows = c.people.filter(p => p.status === 'joined').map(p => ({ p, n: doneOf(c, p).size, s: streak(c, p) })).sort((a, b) => b.n - a.n || b.s - a.s || a.p.name.localeCompare(b.p.name));
     for (const { p, n, s } of rows) {
       const li = el('li', 'chal-person'), bar = el('span', 'rep-bar'), fill = el('i'), name = el('b', '', p.id === uid ? 'You' : p.name);
@@ -182,11 +200,46 @@
     await refresh();
     open(id);
   }
+  /* ---------------- Photos ---------------- */
+  let photoFor = null;
+  const urls = new Map();
+  async function photoUrl(path) {
+    const c = urls.get(path);
+    if (c && c.until > Date.now()) return c.url;
+    if (!navigator.onLine) return null;
+    const { data, error } = await S.client.storage.from('chat-media').createSignedUrl(path, 3600);
+    if (error || !data) return null;
+    urls.set(path, { url: data.signedUrl, until: Date.now() + 50 * 60000 });
+    return data.signedUrl;
+  }
+  async function addPhoto(file) {
+    const c = get(photoFor), today = H.dayKey();
+    if (!c || !file) return;
+    if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|gif|heic|heif)$/i.test(file.name || '')) return H.toast('Please choose a photo.');
+    if (file.size > 30 * 1024 * 1024) return H.toast('That photo is too large (over 30 MB).');
+    if (!navigator.onLine) return H.toast('You’re offline. Reconnect and try again.');
+    let blob; try { blob = await window.HustlChat.tools.shrink(file); } catch { return H.toast("Couldn't read that photo. Try a JPEG or PNG."); }
+    busy = true; render();
+    try {
+      const me = c.people.find(p => p.id === uid);
+      if (!doneOf(c, me).has(today)) { const { error } = await S.client.rpc('challenge_tick', { p_id: c.id, p_day: today, p_on: true }); if (error) throw error; apply(c.id, today, true); }
+      const path = `${uid}/c-${c.id}/${today}-${H.uuid().replace(/-/g, '').slice(0, 10)}.jpg`;
+      const up = await S.client.storage.from('chat-media').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
+      if (up.error) throw up.error;
+      const { error } = await S.client.rpc('challenge_photo', { p_id: c.id, p_day: today, p_path: path });
+      if (error) throw error;
+      H.toast('Photo added 📷');
+    } catch (e) { console.warn('[hustl] challenge photo:', e && e.message); H.toast('That didn’t work. Please try again.'); }
+    busy = false;
+    await refresh();
+  }
+
   async function show() { await H.openScreen('chats'); window.HustlLists.setTab('streaks'); refresh(); }
   async function init() {
     H = window.Hustl; S = window.HustlSync;
     await H.ready;
     els.add.addEventListener('click', openNew);
+    els.photoIn.addEventListener('change', () => addPhoto(els.photoIn.files[0]));
     els.close.addEventListener('click', () => els.dlg.close());
     els.dlg.addEventListener('close', () => { openId = null; });
     els.nForm.addEventListener('submit', e => { e.preventDefault(); saveNew(); });

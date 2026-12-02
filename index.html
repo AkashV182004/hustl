@@ -17,10 +17,11 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.23.0">
+  <link rel="stylesheet" href="styles.css?v=2.24.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+    try { var c = localStorage.getItem('hustl:color'); if (/^(ocean|forest|rose|plum|slate)$/.test(c)) document.documentElement.dataset.color = c; } catch (e) {}
     // App lock: hide everything until the device verifies the user (see lock.js).
     try { var l = JSON.parse(localStorage.getItem('hustl:lock') || 'null'); if (l && l.credId) document.documentElement.classList.add('locked'); } catch (e) {}
   </script>
@@ -356,7 +357,7 @@
                 <span class="note">Share it so friends can follow you.</span>
                 <span class="follow-counts" id="followCounts"></span>
               </div>
-              <button class="btn ghost small" type="button" data-copy-handle>Copy</button>
+              <div class="id-btns"><button class="btn ghost small" type="button" data-copy-handle>Copy</button><button class="btn small" type="button" id="inviteBtn">Invite</button></div>
             </div>
             <p class="note offline-msg" id="socialOffline" hidden>Radio's off… reconnect to chat. Showing your saved friends list.</p>
 
@@ -440,10 +441,12 @@
               <b id="convoName"></b>
               <span class="person-sub" id="convoSub"></span>
             </span>
+            <button class="icon-plain find-btn" type="button" id="convoFind" aria-label="Find in this chat" aria-pressed="false"><svg class="ico-find" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
             <button class="icon-plain" type="button" id="convoMenuBtn" aria-label="More" aria-haspopup="menu" aria-expanded="false">
               <svg class="ico-dots" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5.5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="18.5" r="1.7"/></svg>
             </button>
             <div class="convo-menu" id="convoMenu" role="menu" hidden>
+              <button type="button" role="menuitem" id="convoLock">🔒 Encryption</button>
               <button type="button" role="menuitem" id="convoUnfollow">Unfollow</button>
               <button type="button" role="menuitem" id="convoBlock">🚫 Block</button>
               <button type="button" role="menuitem" id="convoReport">⚑ Report</button>
@@ -751,6 +754,8 @@
             <button class="dial-btn" role="radio" data-theme-choice="light" aria-checked="false">Daylight</button>
             <button class="dial-btn" role="radio" data-theme-choice="dark" aria-checked="false">Late night</button>
           </div>
+          <span class="field-label" id="colorLabel">Colour</span>
+          <div class="color-row" id="colorRow" role="radiogroup" aria-labelledby="colorLabel"></div>
           <label class="toggle">
             <input type="checkbox" id="soundToggle">
             <span class="toggle-switch" aria-hidden="true"></span>
@@ -1165,6 +1170,7 @@
   <dialog class="search-dlg group-dlg" id="groupDlg" aria-labelledby="groupTitle">
     <div class="cal-head">
       <b id="groupTitle"></b>
+      <button class="icon-plain find-btn" type="button" id="groupFind" aria-label="Find in this chat" aria-pressed="false"><svg class="ico-find" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></button>
       <button class="btn ghost small" type="button" id="groupPeople">👥 People</button>
       <button class="btn ghost small" type="button" id="groupClose">Close</button>
     </div>
@@ -1173,8 +1179,8 @@
       <label class="sr-only" for="groupText">Write a note</label>
       <textarea id="groupText" class="field" rows="1" maxlength="4000" placeholder="Write a note…" enterkeyhint="send"></textarea>
       <button class="icon-plain mic-btn" type="button" data-mic="groupText" aria-label="Speak a message" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
-      <button class="icon-plain camera-btn" type="button" id="groupPoll" aria-label="Make a poll" title="Make a poll"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg></button>
-      <button class="icon-plain camera-btn" type="button" id="groupPhoto" aria-label="Send a photo" title="Send a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3.2l1.6-2.5h6.4l1.6 2.5H20v10H4z"/><circle cx="12" cy="13" r="3.6"/></svg></button>
+      <button class="icon-plain camera-btn" type="button" id="groupAdd" aria-label="Photo, poll or event" title="Photo, poll or event"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+
       <input type="file" id="groupPick" accept="image/*" hidden>
       <button class="btn vn-rec" type="button" id="groupVn" aria-label="Record a voice note" title="Record a voice note" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></button>
       <button class="btn send-btn" type="submit" id="groupSend" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/></svg></button>
@@ -1209,6 +1215,30 @@
     <div class="row end"><button class="btn" type="button" id="groupPeopleClose">Done</button></div>
   </dialog>
 
+  <dialog class="dlg" id="groupAddMenu" aria-label="Send">
+    <div class="msg-acts">
+      <button type="button" id="groupPhoto">📷 Photo</button>
+      <button type="button" id="groupPoll">📊 Poll</button>
+      <button type="button" id="groupEvent">📅 Event</button>
+      <button type="button" id="groupAddClose">Cancel</button>
+    </div>
+  </dialog>
+  <dialog class="dlg" id="eventDlg" aria-labelledby="eventDlgTitle">
+    <form id="eventForm" novalidate>
+      <h3 id="eventDlgTitle">New event</h3>
+      <label class="field-label" for="eventTitle">What</label>
+      <input id="eventTitle" class="field" type="text" maxlength="200" autocomplete="off" placeholder="e.g. Movie night">
+      <div class="field-row">
+        <label class="sr-only" for="eventDay">Date</label><input id="eventDay" class="field" type="date">
+        <label class="sr-only" for="eventTime">Time</label><input id="eventTime" class="field" type="time" step="300">
+      </div>
+      <label class="field-label" for="eventPlace">Where (optional)</label>
+      <input id="eventPlace" class="field" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Ravi’s house">
+      <p class="note">Everyone in the group can say if they’re coming. Events and polls aren’t end-to-end encrypted.</p>
+      <p class="dlg-msg" id="eventMsg" role="alert"></p>
+      <div class="row end"><button class="btn ghost" type="button" id="eventCancel">Cancel</button><button class="btn" type="submit">Send</button></div>
+    </form>
+  </dialog>
   <dialog class="dlg" id="pollDlg" aria-labelledby="pollTitle">
     <form id="pollForm" novalidate>
       <h3 id="pollTitle">New poll</h3>
@@ -1226,12 +1256,42 @@
     </form>
   </dialog>
 
+  <dialog class="dlg" id="lockDlg" aria-labelledby="lockTitle">
+    <h3 id="lockTitle">🔒 End-to-end encryption</h3>
+    <p id="lockSay"></p>
+    <div id="lockCodeBox">
+      <p class="note">To be sure nobody is in between, compare this code with your friend’s, side by side. If it’s the same on both phones, you’re talking only to each other.</p>
+      <p class="lock-code" id="lockCode" translate="no"></p>
+      <p class="note">It changes when either of you adds a device or reinstalls Hustl.</p>
+    </div>
+    <div class="row end"><button class="btn" type="button" id="lockClose">Done</button></div>
+  </dialog>
+
+  <dialog class="dlg invite-dlg" id="inviteDlg" aria-labelledby="inviteTitle">
+    <h3 id="inviteTitle">Invite a friend</h3>
+    <p class="note">They scan this code or open the link, then tap Follow. You become friends once you follow each other.</p>
+    <canvas id="inviteQr" class="invite-qr" role="img" aria-label="QR code with your invitation link"></canvas>
+    <p class="invite-link" id="inviteLink" translate="no"></p>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="inviteClose">Close</button>
+      <button class="btn ghost" type="button" id="inviteCopy">Copy link</button>
+      <button class="btn" type="button" id="inviteShare">Share</button>
+    </div>
+  </dialog>
+  <dialog class="dlg" id="scanDlg" aria-labelledby="scanTitle">
+    <h3 id="scanTitle">Scan their code</h3>
+    <video id="scanVideo" class="scan-video" playsinline muted></video>
+    <p class="note" id="scanMsg"></p>
+    <div class="row end"><button class="btn ghost" type="button" id="scanClose">Cancel</button></div>
+  </dialog>
+
   <!-- A message: react, reply, copy, delete -->
   <dialog class="dlg msg-dlg" id="msgDlg" aria-labelledby="msgText">
     <p class="note msg-dlg-text" id="msgText" translate="no"></p>
     <div class="msg-emojis" id="msgEmoji" role="group" aria-label="React"></div>
     <div class="msg-acts">
       <button type="button" id="msgReply">↩ Reply</button>
+      <button type="button" id="msgPin">📌 Pin</button>
       <button type="button" id="msgCopy">📋 Copy</button>
       <button type="button" id="msgSpeak">🔊 Read aloud</button>
       <button type="button" id="msgReport">⚑ Report</button>
@@ -1265,6 +1325,7 @@
     <div class="cal-head"><b id="chalTitle" class="left-title"></b><button class="btn ghost small" type="button" id="chalClose">Close</button></div>
     <div class="cal-body" id="chalBody"></div>
   </dialog>
+  <input type="file" id="chalPhotoIn" accept="image/*" hidden>
   <dialog class="dlg" id="chalNewDlg" aria-labelledby="chalNewTitle">
     <form id="chalNewForm" novalidate>
       <h3 id="chalNewTitle">New challenge</h3>
@@ -1648,6 +1709,7 @@
       <p class="note">Ask for their User ID (it's in their Settings), for example <code>vinyl-fox-4821</code>.</p>
       <label class="field-label" for="friendId">Their User ID</label>
       <input id="friendId" class="field" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="vinyl-fox-4821" required>
+      <button class="linkish" type="button" id="friendScan" hidden>📷 Scan their code</button>
       <p class="dlg-msg" id="addFriendMsg" role="alert"></p>
       <div class="row end">
         <button class="btn ghost" type="button" data-close>Cancel</button>
@@ -1703,37 +1765,40 @@
     </div>
   </div>
 
-  <script src="i18n.js?v=2.23.0"></script>
-  <script src="config.js?v=2.23.0"></script>
+  <script src="i18n.js?v=2.24.0"></script>
+  <script src="config.js?v=2.24.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.23.0" defer></script>
-  <script src="sync.js?v=2.23.0" defer></script>
-  <script src="vnote.js?v=2.23.0" defer></script>
-  <script src="speak.js?v=2.23.0" defer></script>
-  <script src="talk.js?v=2.23.0" defer></script>
-  <script src="pics.js?v=2.23.0" defer></script>
-  <script src="chat.js?v=2.23.0" defer></script>
-  <script src="groups.js?v=2.23.0" defer></script>
-  <script src="ai.js?v=2.23.0" defer></script>
-  <script src="money.js?v=2.23.0" defer></script>
-  <script src="goals.js?v=2.23.0" defer></script>
-  <script src="split.js?v=2.23.0" defer></script>
-  <script src="account.js?v=2.23.0" defer></script>
-  <script src="summary.js?v=2.23.0" defer></script>
-  <script src="evening.js?v=2.23.0" defer></script>
-  <script src="report.js?v=2.23.0" defer></script>
-  <script src="tour.js?v=2.23.0" defer></script>
-  <script src="notify.js?v=2.23.0" defer></script>
-  <script src="calendar.js?v=2.23.0" defer></script>
-  <script src="planner.js?v=2.23.0" defer></script>
-  <script src="voice.js?v=2.23.0" defer></script>
-  <script src="lists.js?v=2.23.0" defer></script>
-  <script src="streaks.js?v=2.23.0" defer></script>
-  <script src="give.js?v=2.23.0" defer></script>
-  <script src="challenges.js?v=2.23.0" defer></script>
-  <script src="study.js?v=2.23.0" defer></script>
-  <script src="focus.js?v=2.23.0" defer></script>
-  <script src="search.js?v=2.23.0" defer></script>
-  <script src="lock.js?v=2.23.0" defer></script>
+  <script src="app.js?v=2.24.0" defer></script>
+  <script src="sync.js?v=2.24.0" defer></script>
+  <script src="vnote.js?v=2.24.0" defer></script>
+  <script src="e2e.js?v=2.24.0" defer></script>
+  <script src="qr.js?v=2.24.0" defer></script>
+  <script src="speak.js?v=2.24.0" defer></script>
+  <script src="talk.js?v=2.24.0" defer></script>
+  <script src="pics.js?v=2.24.0" defer></script>
+  <script src="chat.js?v=2.24.0" defer></script>
+  <script src="groups.js?v=2.24.0" defer></script>
+  <script src="ai.js?v=2.24.0" defer></script>
+  <script src="money.js?v=2.24.0" defer></script>
+  <script src="goals.js?v=2.24.0" defer></script>
+  <script src="split.js?v=2.24.0" defer></script>
+  <script src="account.js?v=2.24.0" defer></script>
+  <script src="summary.js?v=2.24.0" defer></script>
+  <script src="evening.js?v=2.24.0" defer></script>
+  <script src="report.js?v=2.24.0" defer></script>
+  <script src="tour.js?v=2.24.0" defer></script>
+  <script src="notify.js?v=2.24.0" defer></script>
+  <script src="calendar.js?v=2.24.0" defer></script>
+  <script src="planner.js?v=2.24.0" defer></script>
+  <script src="voice.js?v=2.24.0" defer></script>
+  <script src="lists.js?v=2.24.0" defer></script>
+  <script src="streaks.js?v=2.24.0" defer></script>
+  <script src="invite.js?v=2.24.0" defer></script>
+  <script src="give.js?v=2.24.0" defer></script>
+  <script src="challenges.js?v=2.24.0" defer></script>
+  <script src="study.js?v=2.24.0" defer></script>
+  <script src="focus.js?v=2.24.0" defer></script>
+  <script src="search.js?v=2.24.0" defer></script>
+  <script src="lock.js?v=2.24.0" defer></script>
 </body>
 </html>

@@ -462,6 +462,7 @@
   addEventListener('hustl:notify-allowed', () => ensurePush());
 
   async function signOut() {
+    if (window.HustlE2E && navigator.onLine) await Promise.race([window.HustlE2E.leave(), new Promise(r => setTimeout(r, 3000))]);   // this device's key off the server
     stopLive();
     await dropPush();
     await sb.auth.signOut({ scope: 'local' }).catch(() => {});

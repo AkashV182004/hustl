@@ -39,7 +39,7 @@ await until(A, () => document.querySelector('#noteList').textContent.includes('n
 const btn = await A.locator('#convoMenuBtn').boundingBox();
 ok(btn.width >= 40 && btn.height >= 40 && await fits(A, '#convoMenuBtn'), 'a ⋮ button at the top of the chat');
 await A.click('#convoMenuBtn');
-ok((await A.locator('#convoMenu button').allTextContents()).join('|') === 'Unfollow|🚫 Block|⚑ Report' && await fits(A, '#convoMenu'), 'with Unfollow, Block and Report');
+ok((await A.locator('#convoMenu button').allTextContents()).join('|') === '🔒 Encryption|Unfollow|🚫 Block|⚑ Report' && await fits(A, '#convoMenu'), 'with Encryption, Unfollow, Block and Report');
 await A.screenshot({ path: path.join(shots, 'phone-android-chat-menu.png') });
 await A.click('#noteList', { position: { x: 20, y: 200 } });
 ok(await A.locator('#convoMenu').isHidden(), 'tapping elsewhere closes it');

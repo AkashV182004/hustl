@@ -53,16 +53,20 @@
       const subs = [];
       window.__fakeRealtime = ev => {
         if (!navigator.onLine || !session) return;
+        if (ev.table === '__broadcast') { subs.forEach(s => { if (s.broadcast && s.name === ev.name && s.event === ev.event && s.owner !== ev.from) s.cb({ event: ev.event, payload: ev.payload }); }); return; }
         subs.forEach(s => {
           if (s.table !== ev.table || (s.event !== '*' && s.event !== ev.eventType)) return;
           if (s.filter && String(ev.new[s.filter[0]]) !== s.filter[1]) return;
           s.cb({ eventType: ev.eventType, table: ev.table, new: ev.new });
         });
       };
-      function channel() {
+      const me = Math.random().toString(36).slice(2);
+      function channel(name) {
         const mine = [];
         const ch = {
+          send(m) { return call('broadcast', { name, event: m.event, payload: m.payload, from: me, uid: uid() }).then(() => 'ok'); },
           on(type, o, cb) {
+            if (type === 'broadcast') { mine.push({ broadcast: true, name, event: o.event, owner: me, cb }); return ch; }
             const f = o.filter && o.filter.match(/^(\w+)=eq\.(.+)$/);
             if (type === 'postgres_changes') mine.push({ table: o.table, event: o.event, filter: f ? [f[1], f[2]] : null, cb });
             return ch;

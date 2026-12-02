@@ -58,7 +58,8 @@ MONEY
 • Download as a spreadsheet
 
 FRIENDS
-• Chat, group chats, photos and voice notes that disappear after 7 days
+• End-to-end encrypted chats and group chats, photos and voice notes that disappear after 7 days
+• Invite friends with a link or QR code; pins, search, polls and events
 • Shared lists, tasks for friends, polls and challenges
 • A streak board, if you choose to share yours
 • Block and report
