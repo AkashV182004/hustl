@@ -230,6 +230,25 @@ Track what you spend each month, in rupees.
   Python `qrcode` library's output, saved in `tests/qr-reference.json`).
 - **Challenge photos** (`challenge_photo`, files `{me}/c-{challenge}/…`, gone after 7 days). **Colours**: Settings → Lighting.
 
+## Share to Hustl, smart typing, templates, task photos, phone calendar, spaced review (2.25)
+
+- **Share to Hustl** (`share.js`, `share_target` in the manifest, `takeShare` in `sw.js`): on Android, once Hustl is installed,
+  it shows in the Share menu. The service worker keeps the words/link/photo in the `share-inbox` cache and opens `?share=1`.
+- **Smart typing** (`when.js`): "call mom tomorrow 6pm", "gym every day at 7am", "water plants every mon and thu", "exam on
+  friday". Worked out on the phone (English only); a chip shows what it understood, ✕ keeps the words as written. A time also
+  sets a reminder.
+- **Templates** (`templates.js`, table `task_templates`): checklists to add as one task with steps or as separate tasks;
+  "📋 Save as template" in a task's pop-up.
+- **Photos on tasks** (`photos.js`, `tasks.photos`, private bucket `task-photos`, files `{me}/{task}/{photo}.jpg`): up to 3,
+  shrunk to 1280px JPEG. Kept on the device first, uploaded after a sync; files no task uses are removed
+  (`my_orphan_task_photos`).
+- **Phone calendar** (`calfeed.js`, function `cal`, table `calendar_feeds`): a private `.ics` link. The phone makes a random
+  secret and sends only its SHA-256; the `cal` function looks it up with `calendar_feed()` (service role only). Deploy with
+  `npx supabase functions deploy cal --remote=<project-ref> --no-verify-jwt --use-api` (calendar apps can't sign in, the
+  secret in the link is the key).
+- **Spaced review** (`study.js`): Again / Hard / Got it / Easy set when a card comes back (1, 3, 7, 14, 30 days), and
+  "🔁 Review today" mixes what's due from every set. The Study button shows how many are due.
+
 ## Hustl AI (the AI tab)
 An assistant powered by **Google Gemini** (`gemini-3.8-flash`). It sees your tasks and reminders and can add tasks,
 daily tasks and top priorities, tick things off, and set or remove reminders with alarms; every change shows as a card.

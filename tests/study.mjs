@@ -37,10 +37,10 @@ await page.click('#cardCancel'); ok(await page.locator('.study-card').count() ==
 await page.locator('.study-card', { hasText: 'Peru' }).click(); await page.fill('#cardBack', 'Lima!'); await page.locator('#cardForm [type=submit]').click(); ok(await until(page, () => document.querySelector('#studyBody').textContent.includes('Lima!')), 'a card can be changed');
 
 console.log('\n▶ flashcards');
-await page.getByRole('button', { name: 'Flashcards (4)' }).click(); ok((await body(page)).includes('1 of 4') && await page.getByRole('button', { name: 'I knew it' }).count() === 0, 'the question first'); await page.screenshot({ path: path.join(shots, 'phone-android-flash.png') });
-await page.locator('.flash').click(); ok((await page.locator('.flash').textContent()).includes('Answer') && await page.getByRole('button', { name: 'I knew it' }).isVisible() && await wide(page), 'tap for the answer');
+await page.getByRole('button', { name: 'Flashcards (4)' }).click(); ok((await body(page)).includes('1 of 4') && await page.getByRole('button', { name: /^Got it/ }).count() === 0, 'the question first'); await page.screenshot({ path: path.join(shots, 'phone-android-flash.png') });
+await page.locator('.flash').click(); ok((await page.locator('.flash').textContent()).includes('Answer') && await page.getByRole('button', { name: /^Got it/ }).isVisible() && await wide(page), 'tap for the answer');
 await page.getByRole('button', { name: 'Again' }).click(); await page.waitForTimeout(80);
-for (let i = 0; i < 4; i++) { await page.locator('.flash').click(); await page.getByRole('button', { name: 'I knew it' }).click(); await page.waitForTimeout(80); }
+for (let i = 0; i < 4; i++) { await page.locator('.flash').click(); await page.getByRole('button', { name: /^Got it/ }).click(); await page.waitForTimeout(80); }
 ok((await body(page)).includes('Done!') && (await body(page)).includes('4 known, 1 to practise again'), 'one you didn’t know comes once more at the end');
 const cards = () => page.evaluate(() => window.Hustl.state.decks[0].cards.map(c => `${c.box} ${c.due}`));
 ok((await cards()).every(c => c === `1 ${day(1)}`), 'known: back tomorrow'); await page.getByRole('button', { name: 'Back to the set' }).click(); ok((await body(page)).includes('All done for now'), 'nothing more today');
@@ -56,7 +56,7 @@ for (let i = 0; i < 4; i++) {
   await page.getByRole('button', { name: i < 3 ? 'Next' : 'See the result' }).click();
 }
 ok((await body(page)).includes('3 of 4') && (await body(page)).includes('To look at again') && await wide(page), 'the result, and what to look at again'); await page.screenshot({ path: path.join(shots, 'phone-android-quiz-done.png') });
-ok((await cards()).filter(c => c.startsWith('0')).length === 1 && (await cards()).filter(c => c === `2 ${day(2)}`).length === 3, 'the quiz counts for the cards too'); await page.click('#studyBack'); await page.click('#studyBack'); ok((await body(page)).includes('1 to study'), 'and the list says what’s due'); await page.click('#studyClose');
+ok((await cards()).filter(c => c.startsWith('0')).length === 1 && (await cards()).filter(c => c === `2 ${day(3)}`).length === 3, 'the quiz counts for the cards too'); await page.click('#studyBack'); await page.click('#studyBack'); ok((await body(page)).includes('1 to study'), 'and the list says what’s due'); await page.click('#studyClose');
 
 console.log('\n▶ Hustl AI makes one');
 await signIn(page, 'akash'); await page.waitForSelector('#acctSignedIn:not([hidden])'); await page.click('.radio-key[data-screen="ai"]');

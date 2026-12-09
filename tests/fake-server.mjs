@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), offers: [], challenges: [], pictures: new Map(), device_keys: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), task_templates: new Map(), taskFiles: new Map(), calendar: new Map(), offers: [], challenges: [], pictures: new Map(), device_keys: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -77,10 +77,10 @@ export function createFakeServer() {
       me.fails = 0;
       if (p.fn === 'account_make_code') return { data: { ok: true, code: newCode(me) } };
       if (p.fn === 'account_change_password') { me.password = a.p_new; return { data: { ok: true } }; }
-      const files = [...db.files.keys()].filter(n => n.split('/')[0] === me.id);
-      if (p.fn === 'account_delete_check') return { data: { ok: true, files } };
+      const files = [...db.files.keys()].filter(n => n.split('/')[0] === me.id), task_files = [...db.taskFiles.keys()].filter(n => n.split('/')[0] === me.id);
+      if (p.fn === 'account_delete_check') return { data: { ok: true, files, ...(api.no225 ? {} : { task_files }) } };
       if (p.fn === 'account_delete') {
-        if (files.length) return { data: { ok: false, error: 'files_left' } };
+        if (files.length || task_files.length) return { data: { ok: false, error: 'files_left' } };
         db.users.delete(me.email); db.profiles.delete(me.id); db.budgets.delete(me.id);
         for (const t of ['tasks', 'log', 'notes', 'alarms', 'expenses', 'incomes', 'money_repeats', 'money_goals', 'money_goal_moves']) for (const [k, r] of db[t]) if (r.user_id === me.id) db[t].delete(k);
         db.messages = db.messages.filter(m => m.sender_id !== me.id && m.recipient_id !== me.id);
@@ -297,6 +297,17 @@ export function createFakeServer() {
           return { id, name: db.profiles.get(id).display_name, mine: id === uid, streak, best: Math.max(streak, (api.bests || {})[id] || 0), today: days.includes(back(0)), week: days.filter(d => d > back(7)).length }; };
         return { data: { share: true, people: [uid, ...others].map(one) } };
       }
+      // 2.25: task photos, the calendar link
+      if (['my_orphan_task_photos', 'calendar_link_state', 'calendar_link_make', 'calendar_link_drop'].includes(p.fn) && api.no225) return { error: { code: 'PGRST202', message: `Could not find the function public.${p.fn} in the schema cache` } };
+      if (p.fn === 'my_orphan_task_photos') {
+        return { data: [...db.taskFiles.entries()].filter(([name, f]) => {
+          const [owner, task, file] = name.split('/'), t = db.tasks.get(task);
+          return owner === uid && Date.parse(f.created_at) < Date.now() - 3600e3 && !(t && t.user_id === uid && ((!t.deleted && (t.photos || []).includes(file.replace(/\.jpg$/, ''))) || (t.deleted && Date.parse(t.server_updated_at) > Date.now() - 86400e3)));
+        }).map(([name]) => name) };
+      }
+      if (p.fn === 'calendar_link_state') { const c = db.calendar.get(uid); return { data: c ? { on: true, made: pg(c.made), used: null } : { on: false } }; }
+      if (p.fn === 'calendar_link_make') { if (!/^[0-9a-f]{64}$/.test(p.args.p_hash || '')) return { error: { code: '22023', message: 'invalid link' } }; const made = tick(); db.calendar.set(uid, { hash: p.args.p_hash, made }); return { data: pg(made) }; }
+      if (p.fn === 'calendar_link_drop') { db.calendar.delete(uid); return { data: null }; }
       if (p.fn === 'my_expired_media') {
         return { data: [...db.files.entries()].filter(([name, f]) => name.split('/')[0] === uid && Date.parse(f.created_at) < Date.now() - WEEK).map(([name]) => name) };
       }
@@ -309,6 +320,24 @@ export function createFakeServer() {
     }
 
     // Storage bucket "chat-media" (same rules as the storage policies in supabase.sql)
+    if (op === 'storage' && p.bucket === 'task-photos') {   // only the owner, in their own folder
+      if (api.no225) return { error: { statusCode: '404', message: 'Bucket not found' } };
+      const [a, b, c] = String(p.path || '').split('/');
+      if (p.action === 'upload') {
+        if (a !== uid || !b || !/^[0-9a-f]{8}\.jpg$/.test(c || '')) return { error: { statusCode: '403', message: 'new row violates row-level security policy' } };
+        if (db.taskFiles.has(p.path)) return { error: { statusCode: '409', message: 'The resource already exists' } };
+        if (p.contentType !== 'image/jpeg') return { error: { statusCode: '415', message: 'mime type not supported' } };
+        db.taskFiles.set(p.path, { data: p.data, contentType: p.contentType, created_at: tick() });
+        api.taskUploads = (api.taskUploads || 0) + 1;
+        return { data: { path: p.path } };
+      }
+      if (p.action === 'sign') {
+        const f = db.taskFiles.get(p.path);
+        if (!f || a !== uid) return { error: { statusCode: '400', message: 'Object not found' } };
+        return { data: { signedUrl: `data:${f.contentType};base64,${f.data}` } };
+      }
+      if (p.action === 'remove') return { data: p.paths.filter(x => x.split('/')[0] === uid && db.taskFiles.delete(x)).map(name => ({ name })) };
+    }
     if (op === 'storage') {
       const [a, b] = String(p.path || '').split('/');
       if (p.action === 'upload') {
@@ -337,9 +366,10 @@ export function createFakeServer() {
     const { table, filters = [] } = p;
     if (table === 'tasks') {
       if (api.oldSchema) {   // a database from before the priority / daily-task updates
-        const col = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag'].find(c => new RegExp('\\b' + c + '\\b').test(p.columns || '') || (p.rows || []).some(r => c in r));
+        const col = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag', 'photos'].find(c => new RegExp('\\b' + c + '\\b').test(p.columns || '') || (p.rows || []).some(r => c in r));
         if (col) return { error: { code: 'PGRST204', message: `Could not find the '${col}' column of 'tasks' in the schema cache` } };
       }
+      if (api.no225 && (/photos/.test(p.columns || '') || (p.rows || []).some(r => 'photos' in r))) return { error: { code: 'PGRST204', message: "Could not find the 'photos' column of 'tasks' in the schema cache" } };
       if (p.op === 'select') {
         let rows = [...db.tasks.values()].filter(r => r.user_id === uid && match(r, filters));
         rows.sort((a, b) => a.server_updated_at.localeCompare(b.server_updated_at));
@@ -351,7 +381,7 @@ export function createFakeServer() {
           const ex = db.tasks.get(r.id);
           if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue; // last write wins
-          if ((r.tag || '').length > 20 || (r.subtasks && (!Array.isArray(r.subtasks) || r.subtasks.length > 20 || JSON.stringify(r.subtasks).length > 6000))) return { error: { code: '23514', message: 'check constraint' } };
+          if ((r.photos && (!Array.isArray(r.photos) || r.photos.length > 3)) || (r.tag || '').length > 20 || (r.subtasks && (!Array.isArray(r.subtasks) || r.subtasks.length > 20 || JSON.stringify(r.subtasks).length > 6000))) return { error: { code: '23514', message: 'check constraint' } };
           db.tasks.set(r.id, { ...(ex || {}), ...r, server_updated_at: tick() });
           emit('tasks', 'UPDATE', db.tasks.get(r.id));
         }
@@ -431,6 +461,18 @@ export function createFakeServer() {
         if (!Array.isArray(r.cards) || r.cards.length > 200) return { error: { code: '23514', message: 'check constraint' } };
         if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
         db.study_decks.set(r.id, { ...r, server_updated_at: tick() }); emit(table, 'UPDATE', db.study_decks.get(r.id));
+      }
+      return { data: null };
+    }
+    if (table === 'task_templates') {
+      if (api.oldSchema || api.no223 || api.no225) return { error: { code: 'PGRST205', message: "Could not find the table 'public.task_templates' in the schema cache" } };
+      if (p.op === 'select') return { data: changed(table, [...db.task_templates.values()].filter(r => r.user_id === uid), p).map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
+      for (const r of [].concat(p.rows)) {
+        const ex = db.task_templates.get(r.id);
+        if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
+        if (!Array.isArray(r.items) || r.items.length > 30 || !r.name || r.name.length > 60) return { error: { code: '23514', message: 'check constraint' } };
+        if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
+        db.task_templates.set(r.id, { ...r, server_updated_at: tick() }); emit(table, 'UPDATE', db.task_templates.get(r.id));
       }
       return { data: null };
     }

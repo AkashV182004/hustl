@@ -41,6 +41,9 @@ Hustl is a warm, vintage-styled to-do app that works offline and brings your day
 
 TASKS AND REMINDERS
 • Tasks for today, a later date, every day or chosen weekdays
+• Smart typing: “call mom tomorrow 6pm” sets the day and a reminder
+• Templates for checklists you use again, and photos on tasks
+• Share to Hustl from any app, and see your tasks in Google or iPhone Calendar
 • Top priorities, steps, tags, calendar and search
 • Reminders that ring, also repeating ones
 • Morning summary and evening check-in
@@ -66,7 +69,7 @@ FRIENDS
 
 HUSTL AI (18+)
 • Ask it to plan your day, add tasks or read a bill from a photo
-• Flashcards and quizzes from a photo of your notes
+• Flashcards and quizzes from a photo of your notes, with spaced review
 • Uses Google Gemini; it can make mistakes, so check what it changes
 
 YOURS
@@ -95,7 +98,7 @@ YOURS
 | Data | Collected | Shared | Optional | Why |
 |---|---|---|---|---|
 | Name (display name), user IDs | yes | no | yes (only with an account) | account, app functionality |
-| Other in-app messages, photos (also a profile picture), voice recordings (voice notes) | yes | no | yes | app functionality |
+| Other in-app messages, photos (also a profile picture and photos on tasks), voice recordings (voice notes) | yes | no | yes | app functionality |
 | Financial info: other (spending notes, budgets) | yes | no¹ | yes | app functionality |
 | App activity: other user-generated content (tasks, notes, reminders, lists) | yes | yes¹ | yes | app functionality |
 | Device or other IDs (push address) | yes | no | yes | notifications |

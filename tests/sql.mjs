@@ -932,6 +932,55 @@ ok(!!(await as(KA, `select public.report_user('${KB}', 'spam', '', true, '[{"fro
 await db.exec(`delete from auth.users where id in ('${KA}', '${KB}', '${KC}')`);
 ok((await db.query('select count(*)::int as n from public.device_keys')).rows[0].n === 0, 'deleting an account takes its keys with it');
 }
+{
+console.log('\n▶ photos on tasks, templates, the calendar link');
+const PA = 'f1111111-1111-4111-8111-111111111111', PB = 'f2222222-2222-4222-8222-222222222222', T1 = 'f3333333-3333-4333-8333-333333333333', T2 = 'f4444444-4444-4444-8444-444444444444';
+await db.exec([['pa', PA], ['pb', PB]].map(([n, u]) => `insert into auth.users (id, email, raw_user_meta_data) values ('${u}', '${n}@x.test', '{"username":"${n}"}');`).join(''));
+for (const u of [PA, PB]) await as(u, 'select public.ensure_profile()');
+const task = (who, id, photos, extra = '') => as(who, `insert into public.tasks (id, user_id, text, created_at, updated_at, photos${extra ? ', deleted' : ''}) values ('${id}', '${who}', 'Notice', now(), now(), ${photos === null ? 'null' : `'${JSON.stringify(photos)}'`}${extra ? ', ' + extra : ''})`);
+ok(!(await task(PA, T1, ['ab12cd34'])).error, 'a task keeps the ids of its photos');
+ok(!!(await task(PA, 'f5555555-5555-4555-8555-555555555555', ['a', 'b', 'c', 'd'])).error, 'no more than three');
+const put = (who, name, bucket = 'task-photos') => as(who, `insert into storage.objects (bucket_id, name) values ('${bucket}', '${name}')`);
+ok(!(await put(PA, `${PA}/${T1}/ab12cd34.jpg`)).error, 'its photo goes into your own folder');
+ok(!!(await put(PB, `${PA}/${T1}/ab12cd35.jpg`)).error && !!(await put(PA, `${PA}/${T1}/x.jpg`)).error && !!(await put(PA, `${PA}/${T1}/ab12cd34.png`)).error && !!(await put(PA, `${PA}/a/b/ab12cd34.jpg`)).error, 'nowhere else, and only as a photo id');
+ok((await as(PA, `select name from storage.objects where bucket_id = 'task-photos'`)).rows.length === 1 && (await as(PB, `select name from storage.objects where bucket_id = 'task-photos'`)).rows.length === 0 && (await as(null, `select name from storage.objects where bucket_id = 'task-photos'`)).rows?.length !== 1, 'only you see your task photos');
+await put(PA, `${PA}/${T1}/ffff0000.jpg`);
+await db.exec(`update storage.objects set created_at = now() - interval '2 hours' where bucket_id = 'task-photos'`);
+const orphans = async () => (await as(PA, 'select * from public.my_orphan_task_photos() n')).rows.map(r => r.n);
+ok(JSON.stringify(await orphans()) === JSON.stringify([`${PA}/${T1}/ffff0000.jpg`]), 'a photo no task uses is listed for tidying; one in use isn’t');
+await db.exec(`update public.tasks set deleted = true, updated_at = now() where id = '${T1}'`);
+ok((await orphans()).length === 1, 'a task deleted just now keeps its photo (it can be brought back)');
+await db.exec(`set session_replication_role = replica; update public.tasks set server_updated_at = now() - interval '2 days' where id = '${T1}'; set session_replication_role = default;`);
+ok((await orphans()).length === 2, 'after a day, its photos go too');
+ok((await as(PB, 'select * from public.my_orphan_task_photos() n')).rows.length === 0, 'nobody sees another’s list');
+const del = (await as(PA, `select public.account_delete_check('x') r`));
+ok(!del.error, 'account deletion still checks (a wrong password here)');
+
+const tpl = (who, id, name, items, owner = who) => as(who, `insert into public.task_templates (id, user_id, name, items, updated_at) values ('${id}', '${owner}', '${name}', '${JSON.stringify(items)}', now())`);
+ok(!(await tpl(PA, T2, 'Packing', ['Charger', 'ID card'])).error, 'a template');
+ok(!!(await tpl(PA, 'f6666666-6666-4666-8666-666666666666', 'Too much', Array.from({ length: 31 }, (_, i) => 'x' + i))).error && !!(await tpl(PA, 'f6666666-6666-4666-8666-666666666666', '', ['x'])).error, 'with a name and at most 30 things');
+ok(!!(await tpl(PB, 'f7777777-7777-4777-8777-777777777777', 'Sneaky', ['x'], PA)).error && (await as(PB, 'select * from public.task_templates')).rows.length === 0 && !!(await as(null, 'select * from public.task_templates')).error, 'only your own');
+
+const hash = 'a'.repeat(64), hash2 = 'b'.repeat(64);
+ok(!!(await as(PA, `select public.calendar_link_make('not a hash')`)).error, 'the calendar link needs a proper hash');
+ok(!(await as(PA, `select public.calendar_link_make('${hash}')`)).error && (await as(PA, 'select public.calendar_link_state() s')).rows[0].s.on === true, 'a calendar link is made (only its hash is kept)');
+ok(!!(await as(PA, 'select * from public.calendar_feeds')).error && !!(await as(PA, `select public.calendar_feed('${hash}')`)).error && !!(await as(null, `select public.calendar_feed('${hash}')`)).error, 'nobody reads the hashes or the calendar directly');
+await db.exec(`update public.tasks set deleted = false, day = current_date, updated_at = now() where id = '${T1}'`);
+await db.exec(`insert into public.tasks (id, user_id, text, created_at, updated_at, daily, weekdays) values ('f8888888-8888-4888-8888-888888888888', '${PA}', 'Gym', now(), now(), true, 18)`);
+await db.exec(`insert into public.alarms (id, user_id, text, due_at, updated_at) values ('f9999999-9999-4999-8999-999999999999', '${PA}', 'Call home', now() + interval '1 day', now())`);
+const feed = async h => { try { await db.exec('set role service_role'); return (await db.query(`select public.calendar_feed('${h}') f`)).rows[0].f; } finally { await db.exec('reset role'); } };
+const f1 = await feed(hash);
+ok(f1 && f1.tasks.length === 2 && f1.alarms.length === 1 && f1.alarms[0].text === 'Call home' && Array.isArray(f1.events), 'the server function gets tasks, reminders and events for the link');
+ok((await feed(hash2)) === null && (await feed('zz')) === null, 'a wrong link gets nothing');
+await as(PA, `select public.calendar_link_make('${hash2}')`);
+ok((await feed(hash)) === null && (await feed(hash2)) !== null, 'a new link turns the old one off');
+await as(PB, `select public.calendar_link_make('${hash}')`);
+ok((await feed(hash)).tasks.length === 0, 'each link shows only its owner’s things');
+await as(PA, 'select public.calendar_link_drop()');
+ok((await feed(hash2)) === null && (await as(PA, 'select public.calendar_link_state() s')).rows[0].s.on === false, 'and it can be stopped');
+await db.exec(`delete from auth.users where id in ('${PA}', '${PB}')`);
+ok((await db.query(`select (select count(*) from public.task_templates)::int + (select count(*) from public.calendar_feeds)::int as n`)).rows[0].n === 0, 'deleting an account takes its templates and link with it');
+}
 const pub = (await db.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1`)).rows.map(r => r.tablename);
 ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items', 'group_messages', 'study_decks'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
 

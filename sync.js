@@ -27,9 +27,9 @@
   let debounce = null;
   // Set when the database doesn't have the Daily Track additions yet (supabase-update.sql not run):
   // priorities and notes then stay on this device, and everything else keeps syncing.
-  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false, noPlans = false, noDecks = false;
+  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false, noPlans = false, noDecks = false, noTemplates = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
-  const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag'];
+  const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag', 'photos'];
   const missingCols = new Set();
   const missingColumn = e => {
     if (!e || !(e.code === '42703' || e.code === 'PGRST204')) return null;
@@ -90,11 +90,11 @@
     ...(r.priority === undefined ? {} : { priority: !!r.priority }),
     ...(r.daily === undefined ? {} : { daily: !!r.daily }), ...(r.day === undefined ? {} : { day: r.day }),
     ...(r.weekdays === undefined ? {} : { weekdays: r.weekdays }), ...(r.subtasks === undefined ? {} : { subtasks: r.subtasks }),
-    ...(r.pos === undefined ? {} : { pos: r.pos }), ...(r.tag === undefined ? {} : { tag: r.tag }) });
+    ...(r.pos === undefined ? {} : { pos: r.pos }), ...(r.tag === undefined ? {} : { tag: r.tag }), ...(r.photos === undefined ? {} : { photos: r.photos }) });
   const toRow = (t, uid) => {
     const row = { id: t.id, user_id: uid, text: t.text, created_at: t.created_at, done_at: t.done_at, updated_at: t.updated_at, deleted: !!t.deleted,
       priority: !!t.priority, daily: !!t.daily, day: t.day || null, weekdays: t.weekdays || null,
-      subtasks: t.subtasks && t.subtasks.length ? t.subtasks : null, pos: t.pos ?? null, tag: t.tag || null };
+      subtasks: t.subtasks && t.subtasks.length ? t.subtasks : null, pos: t.pos ?? null, tag: t.tag || null, photos: t.photos && t.photos.length ? t.photos : null };
     missingCols.forEach(c => delete row[c]);
     return row;
   };
@@ -294,10 +294,17 @@
         else await pushChanged('study_decks', H.state.decks, d => ({ id: d.id, user_id: uid, title: d.title, cards: d.cards, deleted: !!d.deleted, updated_at: d.updated_at }), H.saveDecks);
       }
 
+      // 11) Templates.
+      if (!noTemplates) {
+        if (!(await pullChanged('task_templates', 'id,name,items,deleted,updated_at', uid, H.mergeTemplates))) noTemplates = true;
+        else await pushChanged('task_templates', H.state.templates, t => ({ id: t.id, user_id: uid, name: t.name, items: t.items, deleted: !!t.deleted, updated_at: t.updated_at }), H.saveTemplates);
+      }
+
       if (cursor) await H.store.set(cursorKey, cursor);
       lastSync = new Date().toISOString();
       await H.store.set('lastSync', lastSync);
       lastError = null;
+      window.dispatchEvent(new CustomEvent('hustl:synced', { detail: { uid } }));   // photos.js uploads and tidies after a good sync
       await announceAdded();
       ensurePush();
     } catch (e) {
@@ -493,7 +500,7 @@
     // Queue every local change.
     H.on((type, detail) => {
       if (type === 'tasks') { detail.forEach(t => outbox.add(t.id)); saveOutbox(); updateAir(); schedule(); }
-      else if (type === 'log' || type === 'notes' || type === 'alarms' || type === 'expenses' || type === 'budget' || type === 'plans' || type === 'decks') schedule();
+      else if (type === 'log' || type === 'notes' || type === 'alarms' || type === 'expenses' || type === 'budget' || type === 'plans' || type === 'decks' || type === 'templates') schedule();
     });
 
     if (cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase) {

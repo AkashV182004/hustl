@@ -1,10 +1,11 @@
 /* Study sets: flashcards and quizzes. Hustl AI makes them from a photo of notes or a topic (make_flashcards), or write them
-   yourself. Works offline; sets sync like goals (state.decks in app.js). A card moves up a box each time it is known and comes
-   back later (1, 2, 4, 8, 16 days); not known: back to the start. */
+   yourself. Works offline; sets sync like goals (state.decks in app.js). Spaced review: each card has a box (0…5). Again: back
+   to the start, and once more today. Hard: the same box, tomorrow. Got it: up a box. Easy: up two. A card comes back after
+   1, 3, 7, 14 or 30 days, so the ones you know best come back least. "Review today" mixes what's due from every set. */
 (() => {
   'use strict';
   const $ = s => document.querySelector(s);
-  const GAPS = [0, 1, 2, 4, 8, 16], MAX = 200;
+  const GAPS = [0, 1, 3, 7, 14, 30], MAX = 200, REVIEW_MAX = 60;
   let H = null, deckId = null, view = 'list', run = null, editing = null;
   const els = { opens: [...document.querySelectorAll('[data-study]')], dlg: $('#studyDlg'), title: $('#studyTitle'), back: $('#studyBack'), close: $('#studyClose'), body: $('#studyBody'),
     cDlg: $('#cardDlg'), cForm: $('#cardForm'), cTitle: $('#cardTitle'), cFront: $('#cardFront'), cBack: $('#cardBack'), cMsg: $('#cardMsg'), cDel: $('#cardDelete'), cCancel: $('#cardCancel'),
@@ -17,6 +18,7 @@
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const shuffle = a => { const x = a.slice(); for (let i = x.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [x[i], x[j]] = [x[j], x[i]]; } return x; };
   const later = n => { const d = new Date(); d.setDate(d.getDate() + n); return H.dayKey(d); };
+  const dueAll = () => decks().flatMap(d => due(d).filter(c => c.box > 0 || c.due).map(c => ({ d: d.id, c: c.id })));   // studied before and due again
 
   /* ---------------- From Hustl AI ---------------- */
   async function fromAi(args) {
@@ -31,9 +33,9 @@
   function draw() {
     if (!els.dlg.open) return;
     const d = deck();
-    if (view !== 'list' && !d) view = 'list';
+    if (view !== 'list' && !d && !(run && run.all && (view === 'cards' || view === 'done'))) view = 'list';
     els.back.hidden = view === 'list';
-    els.title.textContent = view === 'list' ? 'Study' : d.title;
+    els.title.textContent = view === 'list' ? 'Study' : d ? d.title : 'Review today';
     if (view === 'list') drawList();
     else if (view === 'deck') drawDeck(d);
     else if (view === 'cards') drawCard();
@@ -42,8 +44,9 @@
   }
   function drawList() {
     const out = [], list = decks();
-    const row = el('div', 'row study-top');
-    row.append(button('📷 From a photo', '', fromPhoto), button('＋ New set', 'ghost', () => openDeck(null)));
+    const row = el('div', 'row study-top'), again = dueAll();
+    if (again.length) { const r = button(`🔁 Review today (${again.length})`, '', startReview); r.id = 'studyReview'; row.append(r); }
+    row.append(button('📷 From a photo', again.length ? 'ghost' : '', fromPhoto), button('＋ New set', 'ghost', () => openDeck(null)));
     out.push(row);
     if (!list.length) out.push(el('p', 'note', 'Take a photo of your notes and Hustl AI makes flashcards and a quiz from it. Or make a set yourself.'));
     const ul = el('ul', 'plain-list');
@@ -89,10 +92,18 @@
   /* ---------------- Flashcards ---------------- */
   function startCards() {
     const d = deck(), list = due(d);
-    run = { ids: shuffle(list.length ? list : d.cards).map(c => c.id), i: 0, known: 0, again: 0, shown: false };
+    run = { ids: shuffle(list.length ? list : d.cards).map(c => ({ d: d.id, c: c.id })), i: 0, known: 0, again: 0, shown: false };
     view = 'cards'; draw();
   }
-  const current = () => { const d = deck(); return d && run && d.cards.find(c => c.id === run.ids[run.i]); };
+  function startReview() {
+    const list = shuffle(dueAll()).slice(0, REVIEW_MAX);
+    if (!list.length) return;
+    run = { ids: list, i: 0, known: 0, again: 0, shown: false, all: true };
+    view = 'cards'; draw();
+  }
+  const back = n => (n === 1 ? 'tomorrow' : `in ${n} days`);
+  const setOf = e => e && H.state.decks.find(d => d.id === e.d && !d.deleted);
+  const current = () => { const e = run && run.ids[run.i], d = setOf(e); return d && d.cards.find(c => c.id === e.c); };
   function drawCard() {
     const c = current();
     if (!c) { if (run && run.i < run.ids.length) { run.i++; return drawCard(); } view = 'done'; return drawDone(); }
@@ -100,20 +111,29 @@
     card.type = 'button';
     card.append(el('small', '', run.shown ? 'Answer' : 'Question'), el('span', '', run.shown ? c.b : c.f), el('small', 'muted', run.shown ? '' : 'Tap to see the answer'));
     card.addEventListener('click', () => { run.shown = !run.shown; draw(); });
-    if (run.shown) row.append(button('Again', 'ghost', () => answer(false)), button('I knew it', '', () => answer(true)));
+    if (run.shown) row.append(button('Again', 'ghost', () => answer('again'), 'Again: once more today'), button('Hard', 'ghost', () => answer('hard'), 'Hard: tomorrow'), button('Got it', '', () => answer('good'), `Got it: back ${back(GAPS[Math.min(5, c.box + 1)])}`), button('Easy', 'ghost', () => answer('easy'), `Easy: back ${back(GAPS[Math.min(5, c.box + 2)])}`));
     if (window.HustlSpeak && window.HustlSpeak.supported) row.append(button('🔊', 'ghost small', () => window.HustlSpeak.say(run.shown ? c.b : c.f), 'Read aloud'));
-    els.body.replaceChildren(el('p', 'note', `${run.i + 1} of ${run.ids.length}`), card, row);
+    const from = run.all ? setOf(run.ids[run.i]) : null;
+    els.body.replaceChildren(el('p', 'note', `${run.i + 1} of ${run.ids.length}${from ? ' · ' + from.title : ''}`), card, row);
   }
-  async function mark(id, ok) {
-    const d = deck(), cards = d.cards.map(c => (c.id !== id ? c : ok ? { ...c, box: Math.min(5, c.box + 1), due: later(GAPS[Math.min(5, c.box + 1)]) } : { ...c, box: 0, due: H.dayKey() }));
-    await H.changeDeck(d.id, { cards });
+  // again / hard / good / easy (a quiz answer is good or again)
+  const next = (c, grade) => {
+    if (grade === 'again') return { ...c, box: 0, due: H.dayKey() };
+    if (grade === 'hard') return { ...c, box: Math.max(1, c.box), due: later(1) };
+    const box = Math.min(5, c.box + (grade === 'easy' ? 2 : 1));
+    return { ...c, box, due: later(GAPS[box]) };
+  };
+  async function mark(setId, id, grade) {
+    const d = H.state.decks.find(x => x.id === setId && !x.deleted);
+    if (!d) return;
+    await H.changeDeck(d.id, { cards: d.cards.map(c => (c.id !== id ? c : next(c, grade))) });
   }
-  async function answer(ok) {
-    const c = current();
+  async function answer(grade) {
+    const c = current(), e = run && run.ids[run.i];
     if (!c || run.busy) return;
     run.busy = true;
-    await mark(c.id, ok);
-    if (ok) run.known++; else { run.again++; if (run.ids.filter(x => x === c.id).length < 3) run.ids.push(c.id); }   // once more at the end
+    await mark(e.d, c.id, grade);
+    if (grade !== 'again') run.known++; else { run.again++; if (run.ids.filter(x => x.d === e.d && x.c === c.id).length < 3) run.ids.push(e); }   // once more at the end
     run.i++; run.shown = false; run.busy = false;
     if (run.i >= run.ids.length) view = 'done';
     draw();
@@ -134,7 +154,7 @@
     for (const o of q.opts) {
       const b = el('button', 'quiz-opt', o); b.type = 'button';
       if (run.picked !== null) { b.disabled = true; if (o === q.b) { b.classList.add('right'); b.append(el('span', '', ' ✓')); } else if (o === run.picked) { b.classList.add('wrong'); b.append(el('span', '', ' ✗')); } }
-      b.addEventListener('click', async () => { if (run.picked !== null) return; run.picked = o; if (o === q.b) run.right++; else run.wrong.push(q); await mark(q.id, o === q.b); draw(); });
+      b.addEventListener('click', async () => { if (run.picked !== null) return; run.picked = o; if (o === q.b) run.right++; else run.wrong.push(q); await mark(deckId, q.id, o === q.b ? 'good' : 'again'); draw(); });
       box.append(b);
     }
     const out = [el('p', 'note', `Question ${run.i + 1} of ${run.qs.length} · ${run.right} right`), el('p', 'quiz-q', q.f), box];
@@ -148,7 +168,9 @@
       out.push(el('p', 'quiz-score', `${run.right} of ${run.qs.length}`), el('p', 'note', pct === 100 ? 'Perfect! 🎉' : pct >= 70 ? 'Well done. A little more and you have it.' : 'Keep going: the ones you missed come back first.'));
       if (run.wrong.length) { out.push(el('h4', '', 'To look at again')); const ul = el('ul', 'plain-list study-cards'); for (const q of run.wrong) { const li = el('li', 'study-card'), tx = el('span', 'list-tx'); tx.append(el('b', '', q.f), el('small', 'muted', q.b)); li.append(tx); ul.append(li); } out.push(ul); }
     } else out.push(el('p', 'quiz-score', 'Done! 🎉'), el('p', 'note', `${run.known} known${run.again ? `, ${run.again} to practise again` : ''}.`));
-    const row = el('div', 'row'); row.append(button('Once more', '', run.quiz ? startQuiz : startCards), button('Back to the set', 'ghost', () => { view = 'deck'; draw(); }));
+    const row = el('div', 'row');
+    if (run.all) row.append(...(dueAll().length ? [button(`Review the rest (${dueAll().length})`, '', startReview)] : []), button('Back to the sets', dueAll().length ? 'ghost' : '', () => { view = 'list'; draw(); }));
+    else row.append(button('Once more', '', run.quiz ? startQuiz : startCards), button('Back to the set', 'ghost', () => { view = 'deck'; draw(); }));
     out.push(row);
     els.body.replaceChildren(...out);
   }
@@ -198,15 +220,28 @@
     await H.ready;
     els.opens.forEach(b => b.addEventListener('click', () => open()));
     els.close.addEventListener('click', () => els.dlg.close());
-    els.back.addEventListener('click', () => { if (window.HustlSpeak) window.HustlSpeak.stop(); view = view === 'deck' ? 'list' : 'deck'; draw(); });
+    els.back.addEventListener('click', () => { if (window.HustlSpeak) window.HustlSpeak.stop(); view = view === 'deck' || (run && run.all) ? 'list' : 'deck'; if (view === 'list') run = null; draw(); });
     els.dlg.addEventListener('close', () => { if (window.HustlSpeak) window.HustlSpeak.stop(); });
     els.dForm.addEventListener('submit', e => { e.preventDefault(); saveDeck(); });
     els.dCancel.addEventListener('click', () => els.dDlg.close());
     els.cForm.addEventListener('submit', e => { e.preventDefault(); saveCard(); });
     els.cCancel.addEventListener('click', () => els.cDlg.close());
     els.cDel.addEventListener('click', delCard);
-    H.on(type => { if (type === 'decks-merged' && (view === 'list' || view === 'deck')) draw(); });
+    H.on(type => { if (type === 'decks-merged' && (view === 'list' || view === 'deck')) draw(); if (type === 'decks' || type === 'decks-merged') badge(); });
+    badge();
+    setTimeout(nudge, 4000);
   }
-  window.HustlStudy = { open, fromAi };
+  // How many cards are due, on the Study button; and once a day, a nudge when cards you've studied before are due.
+  function badge() {
+    const n = dueAll().length;
+    els.opens.forEach(b => { let s = b.querySelector('.study-due'); if (!n) { if (s) s.remove(); return; } if (!s) { s = el('span', 'study-due'); b.append(s); } s.textContent = String(n); s.setAttribute('aria-label', `${n} to review`); });
+  }
+  async function nudge() {
+    const n = dueAll().length, today = H.dayKey();
+    if (!n || (await H.store.get('studyNudge', null)) === today) return;
+    await H.store.set('studyNudge', today);
+    H.toast(`📚 ${n} ${n === 1 ? 'card' : 'cards'} to review today`, { actionLabel: 'Review', duration: 6000, action: () => { open(); startReview(); } });
+  }
+  window.HustlStudy = { open, fromAi, startReview, dueAll, next: (c, g) => next(c, g) };
   init();
 })();

@@ -133,11 +133,12 @@
     for (let round = 0; ; round++) {
       const r = await call('account_delete_check', { p_password: password });
       if (!r.ok) return fail(r.message);
-      if (!r.files || !r.files.length) break;
+      const lots = [['chat-media', r.files || []], ['task-photos', r.task_files || []]].filter(([, f]) => f.length);
+      if (!lots.length) break;
       if (round >= 20) return fail(MESSAGES.files_left);
-      for (let i = 0; i < r.files.length; i += 100) {
+      for (const [bucket, files] of lots) for (let i = 0; i < files.length; i += 100) {
         try {
-          const { error } = await S.client.storage.from('chat-media').remove(r.files.slice(i, i + 100));
+          const { error } = await S.client.storage.from(bucket).remove(files.slice(i, i + 100));
           if (error) return fail(MESSAGES.files_left);
         } catch { return fail('Couldn’t reach the server. Check your connection and try again.'); }
       }

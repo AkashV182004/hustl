@@ -35,7 +35,7 @@
 <main>
   <a class="back" href="./">← Back to Hustl</a>
   <h1>Privacy</h1>
-  <p class="muted">What Hustl stores, where it goes, who can see it, and how to delete it. Last updated 2 December 2026.</p>
+  <p class="muted">What Hustl stores, where it goes, who can see it, and how to delete it. Last updated 9 December 2026.</p>
 
   <section>
     <h2>In short</h2>
@@ -50,8 +50,9 @@
 
   <section>
     <h2>On your device</h2>
-    <p>Hustl saves your data in your browser’s storage first, so it works offline: tasks, streak, notes, reminders, spending, day plans, a copy of recent chats and shared lists, and your Hustl AI conversations with small copies of photos you sent it.</p>
+    <p>Hustl saves your data in your browser’s storage first, so it works offline: tasks (and photos you add to them), templates, streak, notes, reminders, spending, day plans, a copy of recent chats and shared lists, and your Hustl AI conversations with small copies of photos you sent it.</p>
     <p><b>Voice:</b> when you tap a microphone, your phone’s own speech service (usually Google’s on Android, Apple’s on iPhone) turns what you say into text, and may send the sound to that company to do it. Hustl gets only the words, and doesn’t record or keep the sound.</p>
+    <p><b>Smart typing</b> (“call mom tomorrow 6pm”) is worked out on the device. <b>Sharing into Hustl</b> from another app keeps what you shared on the device until you add it or cancel.</p>
     <p>Search happens on the device. The fingerprint, face or PIN lock uses your device’s own screen lock; Hustl never receives your fingerprint, face or PIN.</p>
     <p>Signing out leaves your lists on that device. Deleting your account clears the device you do it on; other devices keep their offline copy until you clear the app’s data there.</p>
   </section>
@@ -61,10 +62,11 @@
     <p>No email or phone number is asked for. These are kept on the server:</p>
     <ul>
       <li><b>Account:</b> your username, display name and User ID. Your password is stored only in scrambled form (a bcrypt hash), and your recovery code only as a hash.</li>
-      <li><b>Your lists:</b> tasks, streak, notes, reminders, spending, income, repeats and bills, budgets, savings goals, day plans, study sets, and your morning summary and evening check-in times.</li>
+      <li><b>Your lists:</b> tasks (with up to 3 photos each, in a private folder only you can open), templates, streak, notes, reminders, spending, income, repeats and bills, budgets, savings goals, day plans, study sets, and your morning summary and evening check-in times.</li>
       <li><b>Splits:</b> bills you split: what it was, the amounts, who is in it (including names you type for people not on Hustl) and what is paid back.</li>
       <li><b>Shared lists:</b> their names, lines, who is in them, and who added or ticked each line.</li>
       <li><b>Streak board:</b> whether you share your streak, and your time zone for working it out.</li>
+      <li><b>Calendar link:</b> if you make one, a scrambled form (a SHA-256 hash) of its secret and when it was last used. The link itself stays on your device. <b>Anyone who has the link</b> can see the tasks, reminders and group events it shows (up to a month back), so keep it to yourself; “Make a new link” or “Stop the link” turns the old one off.</li>
       <li><b>Encryption keys:</b> the public half of a key for each of your devices (the private half never leaves the device).</li>
       <li><b>Profile picture:</b> if you add one, a small copy of it.</li>
       <li><b>Tasks for friends and challenges:</b> tasks you give or get and what became of them; challenges, who is in them, and the days you ticked.</li>
@@ -101,6 +103,7 @@
       <li><b>Supabase</b> keeps the database, photos and sign-in (servers in Ireland).</li>
       <li><b>GitHub Pages</b> delivers the app itself, and sees your IP address when you load it.</li>
       <li><b>Google</b> answers Hustl AI, as above.</li>
+      <li><b>Your calendar app</b> (Google Calendar, Apple or another), if you give it your calendar link, fetches what it shows every few hours and keeps a copy under that company’s rules.</li>
       <li><b>Your browser’s push service</b> (Google, Apple, Mozilla or Microsoft) delivers notifications. Their content (a reminder, or who wrote and what they said, a bill, a split, a shared list, a group, a task, a challenge or the evening check-in) is encrypted; a locked message only says “🔒 New message”, so the service can’t read it. They can appear on your lock screen; Settings → Chat notifications can hide the text.</li>
     </ul>
   </section>
@@ -115,6 +118,7 @@
       <li><b>Shared lists:</b> until the person who made the list deletes it or their account. Lines you added stay in lists others made, without your name, if your account is deleted. Removed lines are deleted later.</li>
       <li><b>Tasks for friends:</b> no longer shown after 60 days; kept until you clear them or either account is deleted. <b>Challenges:</b> until the person who made one deletes it or their account.</li>
       <li><b>Groups:</b> until the person who made the group deletes it or their account.</li>
+      <li><b>Task photos:</b> until you take them off the task or delete the task (the file is removed from the server the next time you use Hustl, or a day later for a deleted task).</li>
       <li><b>Everything else:</b> until you remove it or delete your account. Copies in providers’ logs can last a little longer.</li>
     </ul>
   </section>

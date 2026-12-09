@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.24.0">
+  <link rel="stylesheet" href="styles.css?v=2.25.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -183,6 +183,7 @@
                   <input id="taskInput" class="j-input" type="text" maxlength="500" placeholder="Write a list item…" enterkeyhint="done">
                   <button class="icon-plain mic-btn" type="button" data-mic="taskInput" aria-label="Speak a task" title="Speak" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
                   <button class="j-addbtn" type="submit" aria-label="Add task"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+                  <p class="when-chip" id="whenChip" hidden><span id="whenSay"></span><button class="icon-plain" type="button" id="whenOff" aria-label="Keep my words as written" title="Keep my words as written">✕</button></p>
                   <div class="kind-row" role="radiogroup" aria-label="Add as">
                     <span class="kind-label">Add as:</span>
                     <button class="kind-btn" type="button" role="radio" data-kind="once" aria-checked="true">Just today</button>
@@ -202,6 +203,7 @@
                 <div class="j-fill" aria-hidden="true"></div>
                 <footer class="list-foot">
                   <span id="leftCount">0 tasks left</span>
+                  <button class="btn ghost small" type="button" id="tplOpen">📋 Templates</button>
                   <button class="btn ghost small" id="clearDone">Clear completed</button>
                 </footer>
               </section>
@@ -790,6 +792,30 @@
           </div>
           <p class="note spaced" id="eveNote"></p>
           <button class="btn ghost" type="button" id="eveOpen">🌙 Check in now</button>
+        </div>
+
+        <div class="panel" id="calPanel">
+          <h3>Phone calendar</h3>
+          <p class="note">See your tasks, reminders and group events in Google Calendar or the iPhone calendar, next to everything else.</p>
+          <p class="note spaced" id="calNeed">Sign in first (Sync &amp; account, above).</p>
+          <button class="btn" type="button" id="calMake" hidden>📅 Make my calendar link</button>
+          <div id="calOn" hidden>
+            <label class="sr-only" for="calLink">Your calendar link</label>
+            <input id="calLink" class="field cal-link" type="text" readonly>
+            <div class="row">
+              <button class="btn small" type="button" id="calCopy">Copy link</button>
+              <a class="btn ghost small" id="calGoogle" href="https://calendar.google.com/calendar/u/0/r/settings/addbyurl" target="_blank" rel="noopener">Open Google Calendar</a>
+              <a class="btn ghost small" id="calApple" href="#">Add to iPhone</a>
+            </div>
+            <p class="note spaced">Google Calendar: copy the link, open Google Calendar, paste it under “From URL”, then Add calendar. Calendars check it every few hours, so a new task can take a while to show.</p>
+          </div>
+          <p class="note spaced" id="calOther" hidden>Your link was made on another device. Make a new one here to see it (the old one stops working).</p>
+          <div class="row" id="calMore" hidden>
+            <button class="btn ghost small" type="button" id="calNew">Make a new link</button>
+            <button class="btn ghost small" type="button" id="calStop">Stop the link</button>
+          </div>
+          <p class="note spaced" id="calMsg" role="status"></p>
+          <p class="note"><small>Anyone with the link can see what it shows, so don’t share it. “Make a new link” turns the old one off.</small></p>
         </div>
 
         <div class="panel" id="notifyPanel" hidden>
@@ -1447,12 +1473,57 @@
       <div class="tag-row" id="taskEditTags" role="group" aria-label="Tag"></div>
       <label class="sr-only" for="taskEditNewTag">New tag</label>
       <input id="taskEditNewTag" class="field new-tag" type="text" maxlength="20" autocomplete="off" placeholder="Or a new tag…" enterkeyhint="done">
+      <span class="field-label">Photos</span>
+      <div class="task-photos" id="taskEditPhotos"></div>
+      <input id="taskEditPhotoIn" type="file" accept="image/*" hidden>
       <p class="dlg-msg" id="taskEditMsg" role="alert"></p>
       <div class="row end">
+        <button class="btn ghost" type="button" id="taskEditTemplate">📋 Save as template</button>
         <button class="btn ghost" type="button" id="taskEditFocus">⏱ Focus</button>
         <button class="btn ghost" type="button" id="taskEditGive">👥 Give</button>
         <button class="btn ghost" type="button" id="taskEditCancel">Cancel</button>
         <button class="btn" type="submit" id="taskEditSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Templates: checklists to reuse -->
+  <dialog class="dlg" id="tplDlg" aria-labelledby="tplTitle">
+    <h3 id="tplTitle">📋 Templates</h3>
+    <div id="tplBody"></div>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="tplNew">＋ New template</button>
+      <button class="btn" type="button" id="tplClose">Close</button>
+    </div>
+  </dialog>
+  <dialog class="dlg" id="tplEditDlg" aria-labelledby="tplEditTitle">
+    <form id="tplForm" novalidate>
+      <h3 id="tplEditTitle">New template</h3>
+      <label class="field-label" for="tplName">Name</label>
+      <input id="tplName" class="field" type="text" maxlength="60" autocomplete="off" placeholder="Packing for a trip">
+      <label class="field-label" for="tplItems">One thing on each line</label>
+      <textarea id="tplItems" class="field" rows="8" placeholder="Charger&#10;Toothbrush&#10;ID card"></textarea>
+      <p class="dlg-msg" id="tplMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="tplDelete" hidden>Delete</button>
+        <button class="btn ghost" type="button" id="tplCancel">Cancel</button>
+        <button class="btn" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Something shared into Hustl from another app -->
+  <dialog class="dlg" id="shareDlg" aria-labelledby="shareTitle">
+    <form id="shareForm" novalidate>
+      <h3 id="shareTitle">Add as a task</h3>
+      <label class="sr-only" for="shareText">Task</label>
+      <textarea id="shareText" class="field edit-text" rows="4" maxlength="500"></textarea>
+      <p class="when-chip" id="shareWhen" hidden></p>
+      <div class="share-photo" id="sharePhoto" hidden><img id="sharePhotoImg" alt="The shared photo"></div>
+      <p class="dlg-msg" id="shareMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="shareCancel">Cancel</button>
+        <button class="btn" type="submit" id="shareAdd">Add task</button>
       </div>
     </form>
   </dialog>
@@ -1765,40 +1836,45 @@
     </div>
   </div>
 
-  <script src="i18n.js?v=2.24.0"></script>
-  <script src="config.js?v=2.24.0"></script>
+  <script src="i18n.js?v=2.25.0"></script>
+  <script src="config.js?v=2.25.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.24.0" defer></script>
-  <script src="sync.js?v=2.24.0" defer></script>
-  <script src="vnote.js?v=2.24.0" defer></script>
-  <script src="e2e.js?v=2.24.0" defer></script>
-  <script src="qr.js?v=2.24.0" defer></script>
-  <script src="speak.js?v=2.24.0" defer></script>
-  <script src="talk.js?v=2.24.0" defer></script>
-  <script src="pics.js?v=2.24.0" defer></script>
-  <script src="chat.js?v=2.24.0" defer></script>
-  <script src="groups.js?v=2.24.0" defer></script>
-  <script src="ai.js?v=2.24.0" defer></script>
-  <script src="money.js?v=2.24.0" defer></script>
-  <script src="goals.js?v=2.24.0" defer></script>
-  <script src="split.js?v=2.24.0" defer></script>
-  <script src="account.js?v=2.24.0" defer></script>
-  <script src="summary.js?v=2.24.0" defer></script>
-  <script src="evening.js?v=2.24.0" defer></script>
-  <script src="report.js?v=2.24.0" defer></script>
-  <script src="tour.js?v=2.24.0" defer></script>
-  <script src="notify.js?v=2.24.0" defer></script>
-  <script src="calendar.js?v=2.24.0" defer></script>
-  <script src="planner.js?v=2.24.0" defer></script>
-  <script src="voice.js?v=2.24.0" defer></script>
-  <script src="lists.js?v=2.24.0" defer></script>
-  <script src="streaks.js?v=2.24.0" defer></script>
-  <script src="invite.js?v=2.24.0" defer></script>
-  <script src="give.js?v=2.24.0" defer></script>
-  <script src="challenges.js?v=2.24.0" defer></script>
-  <script src="study.js?v=2.24.0" defer></script>
-  <script src="focus.js?v=2.24.0" defer></script>
-  <script src="search.js?v=2.24.0" defer></script>
-  <script src="lock.js?v=2.24.0" defer></script>
+  <script src="app.js?v=2.25.0" defer></script>
+  <script src="sync.js?v=2.25.0" defer></script>
+  <script src="vnote.js?v=2.25.0" defer></script>
+  <script src="e2e.js?v=2.25.0" defer></script>
+  <script src="qr.js?v=2.25.0" defer></script>
+  <script src="speak.js?v=2.25.0" defer></script>
+  <script src="talk.js?v=2.25.0" defer></script>
+  <script src="pics.js?v=2.25.0" defer></script>
+  <script src="chat.js?v=2.25.0" defer></script>
+  <script src="groups.js?v=2.25.0" defer></script>
+  <script src="ai.js?v=2.25.0" defer></script>
+  <script src="money.js?v=2.25.0" defer></script>
+  <script src="goals.js?v=2.25.0" defer></script>
+  <script src="split.js?v=2.25.0" defer></script>
+  <script src="account.js?v=2.25.0" defer></script>
+  <script src="summary.js?v=2.25.0" defer></script>
+  <script src="evening.js?v=2.25.0" defer></script>
+  <script src="report.js?v=2.25.0" defer></script>
+  <script src="tour.js?v=2.25.0" defer></script>
+  <script src="notify.js?v=2.25.0" defer></script>
+  <script src="calendar.js?v=2.25.0" defer></script>
+  <script src="planner.js?v=2.25.0" defer></script>
+  <script src="voice.js?v=2.25.0" defer></script>
+  <script src="when.js?v=2.25.0" defer></script>
+  <script src="photos.js?v=2.25.0" defer></script>
+  <script src="templates.js?v=2.25.0" defer></script>
+  <script src="share.js?v=2.25.0" defer></script>
+  <script src="calfeed.js?v=2.25.0" defer></script>
+  <script src="lists.js?v=2.25.0" defer></script>
+  <script src="streaks.js?v=2.25.0" defer></script>
+  <script src="invite.js?v=2.25.0" defer></script>
+  <script src="give.js?v=2.25.0" defer></script>
+  <script src="challenges.js?v=2.25.0" defer></script>
+  <script src="study.js?v=2.25.0" defer></script>
+  <script src="focus.js?v=2.25.0" defer></script>
+  <script src="search.js?v=2.25.0" defer></script>
+  <script src="lock.js?v=2.25.0" defer></script>
 </body>
 </html>

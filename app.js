@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.24.0';
+  const APP_VERSION = '2.25.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -112,6 +112,7 @@
     goalMoves: [],      // money put into a goal or taken out: { id, goal_id, amount (+/-), moved_on, deleted, updated_at }
     decks: [],          // study sets: { id, title, cards, deleted, updated_at } (study.js)
     plans: [],          // day plans: { day: 'YYYY-MM-DD', blocks, updated_at } (planner.js)
+    templates: [],      // reusable checklists: { id, name, items: [text], deleted, updated_at } (templates.js)
   };
   const PRIORITY_MAX = 6;   // Top Priorities has six lines
   const NOTE_KINDS = ['notes', 'reminders'];
@@ -157,6 +158,7 @@
   // A step: { id, t: words, d: the day it was ticked, or null }.
   const cleanSteps = v => (Array.isArray(v) ? v : []).filter(s => s && typeof s.t === 'string' && s.t.trim()).slice(0, STEP_MAX)
     .map(s => ({ id: typeof s.id === 'string' && s.id ? s.id.slice(0, 12) : shortId(), t: s.t.trim().replace(/\s+/g, ' ').slice(0, STEP_LEN), d: /^\d{4}-\d{2}-\d{2}$/.test(s.d) ? s.d : null }));
+  const cleanPhotos = v => (Array.isArray(v) ? v : []).filter(x => typeof x === 'string' && /^[0-9a-f]{8}$/.test(x)).slice(0, 3);   // photo ids (photos.js)
   const stepDone = (t, s) => !!s.d && (!t.daily || s.d === dayKey());   // a repeating task's steps start again each day
   const stepCount = t => { const l = t.subtasks || []; return { done: l.filter(s => stepDone(t, s)).length, all: l.length }; };
   const TAGS = { Study: '#3f6aa0', Work: '#a8507a', Home: '#66753a', Health: '#b4442a', Personal: '#6a5aa8' };
@@ -211,7 +213,7 @@
   const isDone = t => !!t.done_at && (!t.daily || dayKey(new Date(t.done_at)) === dayKey());
   const openPriorities = () => todayTasks().filter(t => t.priority && !isDone(t)).length;
 
-  async function addTask(text, { priority = false, daily = false, day = null, weekdays = null, tag = null, steps = null, id = null } = {}) {
+  async function addTask(text, { priority = false, daily = false, day = null, weekdays = null, tag = null, steps = null, id = null, photos = null } = {}) {
     if (id) { const had = state.tasks.find(x => x.id === id); if (had) return had; }   // a task from a friend keeps its id
     text = String(text || '').trim().slice(0, 500);
     if (!text) return null;
@@ -221,7 +223,7 @@
     if (!day || day < dayKey()) day = dayKey();
     const ts = nowISO();
     const t = { id: id || uuid(), text, created_at: ts, done_at: null, updated_at: ts, deleted: false, priority: !!priority,
-      daily: !!daily, day: daily ? null : day, weekdays: daily ? mask : null, subtasks: cleanSteps(steps), pos: null, tag: cleanTag(tag) };
+      daily: !!daily, day: daily ? null : day, weekdays: daily ? mask : null, subtasks: cleanSteps(steps), pos: null, tag: cleanTag(tag), photos: cleanPhotos(photos) };
     state.tasks.unshift(t);
     sortTasks();
     await store.putTasks([t]);
@@ -253,6 +255,16 @@
     await store.putTasks([t]);
     emit('tasks', [t]);
     return { task: t };
+  }
+
+  // Photos on a task change at once (not with Save): the files themselves are kept by photos.js.
+  async function setTaskPhotos(id, photos) {
+    const t = state.tasks.find(x => x.id === id && !x.deleted);
+    if (!t) return null;
+    t.photos = cleanPhotos(photos); t.updated_at = nowISO();
+    await store.putTasks([t]);
+    emit('tasks', [t]);
+    return t;
   }
 
   async function toggleStep(id, stepId) {
@@ -932,6 +944,42 @@
     return changed;
   }
 
+  /* ---------------- Templates ---------------- */
+  // A named checklist to reuse: packing, morning routine, exam day. Synced like study sets.
+  const TEMPLATE_MAX = 30, TEMPLATE_ITEMS = 20;
+  const saveTemplates = () => store.set('templates', state.templates);
+  const cleanItems = v => (Array.isArray(v) ? v : []).map(x => String(x ?? '').trim().replace(/\s+/g, ' ').slice(0, STEP_LEN)).filter(Boolean).slice(0, TEMPLATE_ITEMS);
+  const cleanTemplateName = v => String(v || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  const liveTemplates = () => state.templates.filter(t => !t.deleted);
+  async function addTemplate(name, items) {
+    name = cleanTemplateName(name); items = cleanItems(items);
+    if (!name) return { error: 'Give it a name.' };
+    if (!items.length) return { error: 'Add at least one thing to it.' };
+    if (liveTemplates().length >= TEMPLATE_MAX) return { error: `You can keep up to ${TEMPLATE_MAX} templates.` };
+    const t = { id: uuid(), name, items, deleted: false, updated_at: nowISO() };
+    state.templates.push(t);
+    await saveTemplates(); emit('templates', [t]);
+    return { template: t };
+  }
+  async function changeTemplate(id, changes) {
+    const t = state.templates.find(x => x.id === id);
+    if (!t) return { error: 'That template is gone.' };
+    const next = { ...changes };
+    if ('name' in next) { next.name = cleanTemplateName(next.name); if (!next.name) return { error: 'Give it a name.' }; }
+    if ('items' in next) { next.items = cleanItems(next.items); if (!next.items.length) return { error: 'Add at least one thing to it.' }; }
+    Object.assign(t, next, { updated_at: nowISO() });
+    await saveTemplates(); emit('templates', [t]);
+    return { template: t };
+  }
+  const mergeTemplates = async (rows = [], { server = false } = {}) => {
+    const changed = await mergeRows(state.templates, rows, r => {
+      const name = cleanTemplateName(r.name), items = cleanItems(r.items);
+      return name && items.length ? { name, items } : null;
+    }, saveTemplates, server);
+    if (changed) emit('templates-merged', null);
+    return changed;
+  };
+
   /* ---------------- Day plans ---------------- */
   // One per day, saved here first and synced as a whole (last write wins by updated_at). Blocks are described in planner.js.
   const PLAN_MAX = 40, UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -973,7 +1021,7 @@
     const owner = (await store.get('privateOwner', null)) || (await store.get('syncOwner', null));
     if (owner === uid) { if (!(await store.get('privateOwner', null))) await store.set('privateOwner', uid); return false; }
     if (owner) {
-      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans, decks: state.decks });
+      await store.set('stash:' + owner, { alarms: state.alarms, expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans, decks: state.decks, templates: state.templates });
       const mine = await store.get('stash:' + uid, null) || {};
       state.alarms = Array.isArray(mine.alarms) ? mine.alarms : [];
       state.expenses = Array.isArray(mine.expenses) ? mine.expenses : [];
@@ -984,11 +1032,12 @@
       state.goalMoves = Array.isArray(mine.goalMoves) ? mine.goalMoves : [];
       state.plans = Array.isArray(mine.plans) ? mine.plans : [];
       state.decks = Array.isArray(mine.decks) ? mine.decks : [];
-      await Promise.all([saveAlarms(), saveExpenses(), saveIncomes(), saveRepeats(), saveBudget(), saveGoals(), saveGoalMoves(), savePlans(), saveDecks()]);
+      state.templates = Array.isArray(mine.templates) ? mine.templates : [];
+      await Promise.all([saveAlarms(), saveExpenses(), saveIncomes(), saveRepeats(), saveBudget(), saveGoals(), saveGoalMoves(), savePlans(), saveDecks(), saveTemplates()]);
       await learnIds();
       if (ringing) closeAlarm();
       renderAlarms(); scheduleAlarms();
-      emit('expenses-merged', null); emit('plans-merged', null); emit('decks-merged', null);
+      emit('expenses-merged', null); emit('plans-merged', null); emit('decks-merged', null); emit('templates-merged', null);
     }
     await store.set('privateOwner', uid);
     return !!owner;
@@ -1163,6 +1212,7 @@
     if (q.get('chat')) { const id = q.get('chat'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'chat', id }; return; }
     if (q.get('group')) { const id = q.get('group'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'groups', id }; return; }
     if (['splits', 'bills', 'lists', 'evening', 'given', 'challenges'].includes(q.get('go'))) { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
+    if (q.get('share') === '1') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'share' }; return; }   // share.js
     if (q.get('go') === 'reports') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'reports' }; return; }
     if (!q.get('alarm') || !['done', 'snooze'].includes(q.get('do'))) return;
     pendingAlarmAction = { id: q.get('alarm'), action: q.get('do') };
@@ -1211,7 +1261,7 @@
       clean.priority = r.priority === undefined ? !!(local && local.priority) : !!r.priority;
       if (r.daily === undefined && local) clean.daily = !!local.daily;
       if (r.weekdays === undefined) clean.weekdays = local ? local.weekdays || null : null;
-      for (const [k, fix] of [['subtasks', cleanSteps], ['pos', cleanNum], ['tag', cleanTag]]) clean[k] = r[k] === undefined ? (local ? local[k] ?? (k === 'subtasks' ? [] : null) : k === 'subtasks' ? [] : null) : fix(r[k]);
+      for (const [k, fix] of [['subtasks', cleanSteps], ['pos', cleanNum], ['tag', cleanTag], ['photos', cleanPhotos]]) clean[k] = r[k] === undefined ? (local ? local[k] ?? (k === 'subtasks' || k === 'photos' ? [] : null) : k === 'subtasks' || k === 'photos' ? [] : null) : fix(r[k]);
       if (r.day === undefined) clean.day = local ? local.day || null : (clean.daily ? null : dayKey(new Date(clean.created_at)));
       if (!local) { state.tasks.push(clean); byId.set(clean.id, clean); changed.push(clean); }
       else if (clean.updated_at === local.updated_at && ['weekdays', 'subtasks', 'pos', 'tag'].some(k => local[k] === undefined)) {   // from before this device knew about these
@@ -1332,6 +1382,11 @@
       const chip = document.createElement('span');
       chip.className = 'daily-tag tag-chip'; chip.textContent = t.tag; chip.style.setProperty('--tc', tagColor(t.tag));
       $('.task-text', li).appendChild(chip);
+    }
+    if (t.photos && t.photos.length) {
+      const pic = document.createElement('span');
+      pic.className = 'daily-tag photo-chip'; pic.textContent = `📷 ${t.photos.length}`; pic.title = t.photos.length === 1 ? 'A photo' : `${t.photos.length} photos`;
+      $('.task-text', li).appendChild(pic);
     }
     if (t.subtasks && t.subtasks.length) li.appendChild(stepsEl(t));
     if (state.reorder) {
@@ -1600,7 +1655,7 @@
   /* ---------------- Backup ---------------- */
   function exportJSON() {
     const data = { app: 'hustl', version: 2, exported_at: nowISO(), tasks: state.tasks, log: state.log, notes: state.notes, alarms: state.alarms,
-      expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans, decks: state.decks };
+      expenses: state.expenses, incomes: state.incomes, repeats: state.repeats, budget: state.budget, goals: state.goals, goalMoves: state.goalMoves, plans: state.plans, decks: state.decks, templates: state.templates };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `hustl-backup-${dayKey()}.json`;
@@ -1624,6 +1679,7 @@
       if (Array.isArray(data.goalMoves)) await mergeGoalMoves(data.goalMoves);
       if (Array.isArray(data.plans)) await mergePlans(data.plans);
       if (Array.isArray(data.decks)) await mergeDecks(data.decks);
+      if (Array.isArray(data.templates)) await mergeTemplates(data.templates);
       if (data.notes && typeof data.notes === 'object') await mergeNotes(NOTE_KINDS.map(kind => ({ kind, ...(data.notes[kind] || {}) })));
       toast(`Imported ${r.tasks} task${r.tasks === 1 ? '' : 's'} 🎶`);
     } catch { toast("Couldn't read that backup file."); }
@@ -1819,9 +1875,19 @@
       const { text, tag } = splitTag(input.value);
       input.value = '';
       if (opts.priority && openPriorities() >= PRIORITY_MAX) { toast('Top Priorities holds six. Finish one first ✒️'); return; }
-      const t = await addTask(text, { priority: !!opts.priority, daily: !!opts.daily, day: opts.day, weekdays: opts.weekdays, tag });
+      const when = opts.smart && window.HustlWhen ? window.HustlWhen.take(text) : null;   // "call mom tomorrow 6pm" (when.js)
+      const t = await addTask(when ? when.text : text, { priority: !!opts.priority, daily: when ? when.daily : !!opts.daily, day: when ? when.day : opts.day, weekdays: when ? when.weekdays : opts.weekdays, tag });
       if (!t) { input.focus(); return; }
-      if (opts.added) opts.added(t);
+      if (when) {
+        let rung = null;
+        if (when.time) {
+          const [h, m] = when.time.split(':').map(Number), at = new Date(); at.setHours(h, m, 0, 0);
+          if (!when.at && at <= new Date()) at.setDate(at.getDate() + 1);
+          const r = await addAlarm(t.text, when.at || at, when.daily ? (when.weekdays ? { repeat: 'week', weekdays: when.weekdays } : { repeat: 'day' }) : {}, { quiet: true });
+          if (r.error) toast(r.error); else rung = r.alarm;
+        }
+        toast(`${window.HustlWhen.describe(when)}${rung ? ' · reminder set' : ''}`, { duration: 4500 });
+      } else if (opts.added) opts.added(t);
       if (t.tag && state.tagFilter && t.tag !== state.tagFilter) state.tagFilter = null;   // show what was just added
       else if (!t.tag && state.tagFilter) state.tagFilter = null;
       if (state.filter === 'done' || (state.filter === 'later' && !isLater(t))) setFilter('active', false);
@@ -1845,6 +1911,7 @@
       if (els.input.value.trim()) els.form.requestSubmit(); else els.input.focus();
     }));
     const addOpts = {
+      get smart() { return kind === 'once'; },
       get daily() { return kind === 'daily' || kind === 'weekly'; },
       get weekdays() { return kind === 'weekly' ? addDaysPick.mask : null; },
       get day() { return kind === 'tomorrow' ? dayKey(addDays(new Date(), 1)) : kind === 'date' ? els.kindDate.value : null; },
@@ -2041,6 +2108,7 @@
       teTag = t.tag || null; te.newTag.value = ''; teDrawTags();
       teKind(!t.daily ? 'once' : t.weekdays ? 'weekly' : 'daily');
       te.dlg.showModal();
+      window.dispatchEvent(new CustomEvent('hustl:task-edit', { detail: { id } }));   // photos.js, templates.js
     };
     te.kinds.forEach(b => b.addEventListener('click', () => teKind(b.dataset.editKind)));
     te.text.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); te.form.requestSubmit(); } });
@@ -2256,6 +2324,8 @@
     state.goalMoves = Array.isArray(goalMoves) ? goalMoves : [];
     const decks = await store.get('decks', []);
     state.decks = Array.isArray(decks) ? decks : [];
+    const templates = await store.get('templates', []);
+    state.templates = Array.isArray(templates) ? templates : [];
     const plans = await store.get('plans', []);
     state.plans = (Array.isArray(plans) ? plans : []).filter(p => p && cleanDay(p.day) && Array.isArray(p.blocks) && p.updated_at && !oldPlan(p.day));
     await learnIds();
@@ -2288,7 +2358,7 @@
     version: APP_VERSION, store, state, toast, render, mergeData, mergeNotes, setNote, togglePriority, mergeAlarms, addAlarm, editAlarm, completeAlarm, repeatTime, repeatText, deleteAlarm, editTask, toggleStep, moveTask, stepCount, stepDone, tagColor, cleanTag, usedTags, order, dropAlarm, chime, buzz, setFilter, carryOver, leftovers, isToday, isLater, nextDay, dayText, maskText, cleanMask, cleanDay, showTask, showAlarm, openScreen, flash, askNotifications, useAccount, saveAlarms, saveExpenses, setPushActive, setBadge, rollOver, isDone, addTask, toggleTask, deleteTask, rekeyTasks, showScreen, escapeHTML, uuid, dayKey,
     streakInfo, currentStreak, bestStreak,
     EXPENSE_CATS, INCOME_CATS, addMoney, changeMoney, addIncome, mergeIncomes, addRepeat, changeRepeat, stopRepeat, mergeRepeats, runRepeats, repeatDays, nextRepeat, saveIncomes, saveRepeats, addExpense, changeExpense, deleteExpense, restoreExpense, mergeExpenses, setBudget, mergeBudget, parseAmount, payRepeat, isPaid, nextDue, madeId, myTz,
-    addGoal, changeGoal, moveGoal, undoMove, goalSaved, mergeGoals, mergeGoalMoves, saveGoals, saveGoalMoves, planFor, setPlan, mergePlans, savePlans, addDeck, changeDeck, mergeDecks, saveDecks,
+    addGoal, changeGoal, moveGoal, undoMove, goalSaved, mergeGoals, mergeGoalMoves, saveGoals, saveGoalMoves, planFor, setPlan, mergePlans, savePlans, addDeck, changeDeck, mergeDecks, saveDecks, addTemplate, changeTemplate, mergeTemplates, saveTemplates, liveTemplates, TEMPLATE_ITEMS, STEP_MAX, shortId, setTaskPhotos, cleanPhotos, openTaskEdit: id => openTaskEdit && openTaskEdit(id),
     takeOpen: type => { const o = openLater; if (!o || o.type !== type) return null; openLater = null; return o; },
     on: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     ready: new Promise(res => addEventListener('hustl:ready', res, { once: true })),

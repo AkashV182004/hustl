@@ -3109,4 +3109,179 @@ returns jsonb language sql stable security definer set search_path = '' as $$
   ) z;
 $$;
 
+-- =====================================================================
+-- Hustl update 2.25 (photos on tasks, task templates, a calendar link). Safe to run more than once.
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- PHOTOS ON TASKS — up to three per task, in the private bucket "task-photos" at {me}/{task id}/{photo id}.jpg.
+-- Only their owner sees them. tasks.photos lists the photo ids; the files themselves go through the Storage API.
+-- ---------------------------------------------------------------------
+alter table public.tasks add column if not exists photos jsonb;
+alter table public.tasks drop constraint if exists tasks_photos_check;
+alter table public.tasks add constraint tasks_photos_check check (photos is null or (jsonb_typeof(photos) = 'array'
+  and jsonb_array_length(photos) <= 3 and char_length(photos::text) <= 60));
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('task-photos', 'task-photos', false, 2097152, array['image/jpeg'])
+on conflict (id) do update
+  set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "task-photos: read own" on storage.objects;
+create policy "task-photos: read own" on storage.objects for select to authenticated
+  using (bucket_id = 'task-photos' and (storage.foldername(name))[1] = (select auth.uid())::text);
+drop policy if exists "task-photos: upload own" on storage.objects;
+create policy "task-photos: upload own" on storage.objects for insert to authenticated
+  with check (bucket_id = 'task-photos' and (storage.foldername(name))[1] = (select auth.uid())::text
+    and array_length(storage.foldername(name), 1) = 2 and split_part(name, '/', 3) ~ '^[0-9a-f]{8}[.]jpg$');
+drop policy if exists "task-photos: delete own" on storage.objects;
+create policy "task-photos: delete own" on storage.objects for delete to authenticated
+  using (bucket_id = 'task-photos' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+-- Your photos that no task uses any more (taken off, or the task deleted over a day ago). The app removes them.
+create or replace function public.my_orphan_task_photos()
+returns setof text language sql stable security definer set search_path = '' as $$
+  select o.name from storage.objects o
+  where o.bucket_id = 'task-photos' and (storage.foldername(o.name))[1] = auth.uid()::text
+    and o.created_at < now() - interval '1 hour'
+    and not exists (select 1 from public.tasks t
+      where t.user_id = auth.uid() and t.id::text = (storage.foldername(o.name))[2]
+        and coalesce(t.photos, '[]'::jsonb) ? split_part(split_part(o.name, '/', 3), '.', 1)
+        and (not t.deleted or t.server_updated_at > now() - interval '1 day'))
+  order by o.created_at limit 500;
+$$;
+revoke all on function public.my_orphan_task_photos() from public, anon;
+grant execute on function public.my_orphan_task_photos() to authenticated;
+
+-- Deleting an account also lists (and waits for) the task photos.
+create or replace function public.account_delete_check(p_password text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare e text; me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  e := public.account_check(me, p_password);
+  if e is not null then return jsonb_build_object('ok', false, 'error', e); end if;
+  return jsonb_build_object('ok', true, 'files', coalesce((
+    select jsonb_agg(f.name) from (select o.name from storage.objects o
+      where o.bucket_id = 'chat-media' and (storage.foldername(o.name))[1] = me::text limit 1000) f), '[]'::jsonb),
+    'task_files', coalesce((
+    select jsonb_agg(f.name) from (select o.name from storage.objects o
+      where o.bucket_id = 'task-photos' and (storage.foldername(o.name))[1] = me::text limit 1000) f), '[]'::jsonb));
+end $$;
+create or replace function public.account_delete(p_password text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare e text; me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  e := public.account_check(me, p_password);
+  if e is not null then return jsonb_build_object('ok', false, 'error', e); end if;
+  if exists (select 1 from storage.objects o where o.bucket_id in ('chat-media', 'task-photos') and (storage.foldername(o.name))[1] = me::text) then
+    return jsonb_build_object('ok', false, 'error', 'files_left');
+  end if;
+  delete from auth.users where id = me;
+  return jsonb_build_object('ok', true);
+end $$;
+revoke all on function public.account_delete_check(text) from public, anon;
+revoke all on function public.account_delete(text) from public, anon;
+grant execute on function public.account_delete_check(text) to authenticated;
+grant execute on function public.account_delete(text) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- TASK TEMPLATES — a named checklist to reuse (packing, morning routine). Synced like study sets.
+-- ---------------------------------------------------------------------
+create table if not exists public.task_templates (
+  id                uuid primary key,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  name              text not null check (char_length(name) between 1 and 60),
+  items             jsonb not null default '[]'::jsonb
+    check (case when jsonb_typeof(items) = 'array' then jsonb_array_length(items) <= 30 and char_length(items::text) <= 6000 else false end),
+  deleted           boolean not null default false,
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+create index if not exists task_templates_user_changed_idx on public.task_templates (user_id, server_updated_at);
+drop trigger if exists task_templates_before_write on public.task_templates;
+create trigger task_templates_before_write before insert or update on public.task_templates
+  for each row execute function public.money_before_write();
+alter table public.task_templates enable row level security;
+drop policy if exists "task_templates: own rows" on public.task_templates;
+create policy "task_templates: own rows" on public.task_templates for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+revoke all on public.task_templates from anon;
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'task_templates') then
+    alter publication supabase_realtime add table public.task_templates;
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- CALENDAR LINK — a private web address a calendar app (Google Calendar, iPhone) subscribes to.
+-- The phone makes a random secret and keeps it; only its SHA-256 is stored here. The "cal" server function
+-- (supabase/functions/cal) looks the hash up with calendar_feed and turns the result into an .ics calendar.
+-- ---------------------------------------------------------------------
+create table if not exists public.calendar_feeds (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  token_hash text not null unique check (token_hash ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz not null default now(),
+  used_at    timestamptz
+);
+alter table public.calendar_feeds enable row level security;
+revoke all on public.calendar_feeds from public, anon, authenticated;
+
+create or replace function public.calendar_link_make(p_hash text)
+returns timestamptz language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); at timestamptz := now();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if p_hash is null or p_hash !~ '^[0-9a-f]{64}$' then raise exception 'invalid link' using errcode = '22023'; end if;
+  insert into public.calendar_feeds (user_id, token_hash, created_at) values (me, p_hash, at)
+  on conflict (user_id) do update set token_hash = excluded.token_hash, created_at = excluded.created_at, used_at = null;
+  return at;
+end $$;
+create or replace function public.calendar_link_state()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce((select jsonb_build_object('on', true, 'made', f.created_at, 'used', f.used_at) from public.calendar_feeds f where f.user_id = auth.uid()),
+                  jsonb_build_object('on', false));
+$$;
+create or replace function public.calendar_link_drop()
+returns void language sql security definer set search_path = '' as $$
+  delete from public.calendar_feeds where user_id = auth.uid();
+$$;
+revoke all on function public.calendar_link_make(text) from public, anon;
+revoke all on function public.calendar_link_state() from public, anon;
+revoke all on function public.calendar_link_drop() from public, anon;
+grant execute on function public.calendar_link_make(text) to authenticated;
+grant execute on function public.calendar_link_state() to authenticated;
+grant execute on function public.calendar_link_drop() to authenticated;
+
+-- What the calendar shows: tasks (not finished ones from the past), reminders, and events in your groups.
+-- For the server function only (service role).
+create or replace function public.calendar_feed(p_hash text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare me uuid;
+begin
+  if p_hash is null or p_hash !~ '^[0-9a-f]{64}$' then return null; end if;
+  update public.calendar_feeds set used_at = now() where token_hash = p_hash returning user_id into me;
+  if me is null then return null; end if;
+  return jsonb_build_object(
+    'tasks', coalesce((select jsonb_agg(x) from (
+      select t.id, t.text, t.day, t.daily, t.weekdays, t.created_at, t.done_at from public.tasks t
+      where t.user_id = me and not t.deleted
+        and (t.daily or (t.day is not null and t.day >= current_date - 30 and (t.done_at is null or t.day >= current_date - 7)))
+      order by t.daily desc, t.day limit 500) x), '[]'::jsonb),
+    'alarms', coalesce((select jsonb_agg(x) from (
+      select a.id, a.text, a.due_at, a.repeat, a.weekdays, a.tz from public.alarms a
+      where a.user_id = me and not a.deleted and (a.repeat is not null or (a.done_at is null and a.due_at > now() - interval '30 days'))
+      order by a.due_at limit 300) x), '[]'::jsonb),
+    'events', coalesce((select jsonb_agg(x) from (
+      select m.id, m.body as title, m.event ->> 'at' as at, m.event ->> 'place' as place, g.name as grp, m.rsvps ->> me::text as answer
+      from public.group_messages m join public.group_chats g on g.id = m.group_id
+      join public.group_members gm on gm.group_id = m.group_id and gm.user_id = me and gm.status = 'joined'
+      where m.event is not null and not m.deleted and m.body is not null
+      order by m.created_at desc limit 100) x), '[]'::jsonb));
+end $$;
+revoke all on function public.calendar_feed(text) from public, anon, authenticated;
+grant execute on function public.calendar_feed(text) to service_role;
+
 notify pgrst, 'reload schema';
