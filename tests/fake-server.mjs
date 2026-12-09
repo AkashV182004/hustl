@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), task_templates: new Map(), taskFiles: new Map(), calendar: new Map(), offers: [], challenges: [], pictures: new Map(), device_keys: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), task_templates: new Map(), countdowns: new Map(), taskFiles: new Map(), calendar: new Map(), offers: [], challenges: [], pictures: new Map(), device_keys: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -366,10 +366,11 @@ export function createFakeServer() {
     const { table, filters = [] } = p;
     if (table === 'tasks') {
       if (api.oldSchema) {   // a database from before the priority / daily-task updates
-        const col = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag', 'photos'].find(c => new RegExp('\\b' + c + '\\b').test(p.columns || '') || (p.rows || []).some(r => c in r));
+        const col = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag', 'photos', 'habit'].find(c => new RegExp('\\b' + c + '\\b').test(p.columns || '') || (p.rows || []).some(r => c in r));
         if (col) return { error: { code: 'PGRST204', message: `Could not find the '${col}' column of 'tasks' in the schema cache` } };
       }
-      if (api.no225 && (/photos/.test(p.columns || '') || (p.rows || []).some(r => 'photos' in r))) return { error: { code: 'PGRST204', message: "Could not find the 'photos' column of 'tasks' in the schema cache" } };
+      if (api.no225 && (/\bphotos\b/.test(p.columns || '') || (p.rows || []).some(r => 'photos' in r))) return { error: { code: 'PGRST204', message: "Could not find the 'photos' column of 'tasks' in the schema cache" } };
+      if ((api.no225 || api.no226) && (/\bhabit\b/.test(p.columns || '') || (p.rows || []).some(r => 'habit' in r))) return { error: { code: 'PGRST204', message: "Could not find the 'habit' column of 'tasks' in the schema cache" } };
       if (p.op === 'select') {
         let rows = [...db.tasks.values()].filter(r => r.user_id === uid && match(r, filters));
         rows.sort((a, b) => a.server_updated_at.localeCompare(b.server_updated_at));
@@ -381,7 +382,7 @@ export function createFakeServer() {
           const ex = db.tasks.get(r.id);
           if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
           if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue; // last write wins
-          if ((r.photos && (!Array.isArray(r.photos) || r.photos.length > 3)) || (r.tag || '').length > 20 || (r.subtasks && (!Array.isArray(r.subtasks) || r.subtasks.length > 20 || JSON.stringify(r.subtasks).length > 6000))) return { error: { code: '23514', message: 'check constraint' } };
+          if ((r.habit && (typeof r.habit !== 'object' || !Array.isArray(r.habit.days) || r.habit.days.length > 370 || JSON.stringify(r.habit).length > 6000)) || (r.photos && (!Array.isArray(r.photos) || r.photos.length > 3)) || (r.tag || '').length > 20 || (r.subtasks && (!Array.isArray(r.subtasks) || r.subtasks.length > 20 || JSON.stringify(r.subtasks).length > 6000))) return { error: { code: '23514', message: 'check constraint' } };
           db.tasks.set(r.id, { ...(ex || {}), ...r, server_updated_at: tick() });
           emit('tasks', 'UPDATE', db.tasks.get(r.id));
         }
@@ -473,6 +474,18 @@ export function createFakeServer() {
         if (!Array.isArray(r.items) || r.items.length > 30 || !r.name || r.name.length > 60) return { error: { code: '23514', message: 'check constraint' } };
         if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
         db.task_templates.set(r.id, { ...r, server_updated_at: tick() }); emit(table, 'UPDATE', db.task_templates.get(r.id));
+      }
+      return { data: null };
+    }
+    if (table === 'countdowns') {
+      if (api.oldSchema || api.no223 || api.no225 || api.no226) return { error: { code: 'PGRST205', message: "Could not find the table 'public.countdowns' in the schema cache" } };
+      if (p.op === 'select') return { data: changed(table, [...db.countdowns.values()].filter(r => r.user_id === uid), p).map(({ user_id, ...r }) => ({ ...r, updated_at: pg(r.updated_at), server_updated_at: pg(r.server_updated_at) })) };
+      for (const r of [].concat(p.rows)) {
+        const ex = db.countdowns.get(r.id);
+        if (r.user_id !== uid || (ex && ex.user_id !== uid)) return rls;
+        if (!r.title || r.title.length > 60 || !/^\d{4}-\d{2}-\d{2}$/.test(r.on_day || '') || (r.tz && r.tz.length > 64)) return { error: { code: '23514', message: 'check constraint' } };
+        if (ex && new Date(r.updated_at) < new Date(ex.updated_at)) continue;
+        db.countdowns.set(r.id, { ...r, server_updated_at: tick() }); emit(table, 'UPDATE', db.countdowns.get(r.id));
       }
       return { data: null };
     }

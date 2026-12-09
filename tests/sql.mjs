@@ -981,8 +981,40 @@ ok((await feed(hash2)) === null && (await as(PA, 'select public.calendar_link_st
 await db.exec(`delete from auth.users where id in ('${PA}', '${PB}')`);
 ok((await db.query(`select (select count(*) from public.task_templates)::int + (select count(*) from public.calendar_feeds)::int as n`)).rows[0].n === 0, 'deleting an account takes its templates and link with it');
 }
+{
+console.log('\n▶ habits, countdowns');
+const QA = 'b7111111-1111-4111-8111-111111111111', QB = 'b7222222-2222-4222-8222-222222222222', T = 'b7333333-3333-4333-8333-333333333333';
+await db.exec([['qa', QA], ['qb', QB]].map(([n, u]) => `insert into auth.users (id, email, raw_user_meta_data) values ('${u}', '${n}@x.test', '{"username":"${n}"}');`).join(''));
+for (const u of [QA, QB]) await as(u, 'select public.ensure_profile()');
+const habit = (h, id = T) => as(QA, `insert into public.tasks (id, user_id, text, created_at, updated_at, daily, habit) values ('${id}', '${QA}', 'Gym', now(), now(), true, $1) on conflict (id) do update set habit = excluded.habit, updated_at = now()`, [h === null ? null : JSON.stringify(h)]);
+ok(!(await habit({ from: '2026-12-01', days: ['2026-12-01', '2026-12-02'] })).error, 'a daily task keeps the days it was ticked');
+ok(!!(await habit({ from: '2026-12-01', days: Array.from({ length: 371 }, (_, i) => `2026-01-${String(i % 28 + 1).padStart(2, '0')}`) })).error && !!(await habit(['2026-12-01'])).error && !!(await habit({ from: '2026-12-01', days: 'x' })).error, 'a year at most, in the right shape');
+const hour = new Date((await db.query('select now() as n')).rows[0].n).getUTCHours(), tzAt = h => { let o = h - hour; if (o < -12) o += 24; if (o > 14) o -= 24; return o === 0 ? 'UTC' : `Etc/GMT${o > 0 ? '-' : '+'}${Math.abs(o)}`; };
+const nine = tzAt(9), local = async n => (await db.query(`select ((now() at time zone '${nine}')::date + ${n})::text as d`)).rows[0].d;
+let cn = 0;
+const cd = async (who, o) => { const i = `b7444444-4444-4444-8444-4444444444${String(10 + cn++)}`; const r = await as(who, `insert into public.countdowns (id, user_id, title, on_day, warn, tz, updated_at) values ($1, $2, $3, $4, $5, $6, now())`, [i, o.owner || who, o.title, o.on, o.warn ?? true, o.tz === undefined ? nine : o.tz]); return r.error ? null : i; };
+const exam = await cd(QA, { title: 'Exam', on: await local(7) });
+ok(!!exam && !!(await cd(QA, { title: 'Trip', on: await local(30) })) && !!(await cd(QA, { title: 'Party', on: await local(0) })) && !!(await cd(QA, { title: 'Eve', on: await local(1) })), 'countdowns are saved');
+await cd(QA, { title: 'Quiet', on: await local(7), warn: false }); await cd(QA, { title: 'Twelve', on: await local(12) }); await cd(QA, { title: 'Late zone', on: await local(7), tz: tzAt(14) }); await cd(QA, { title: 'No zone', on: await local(7), tz: null }); await cd(QA, { title: 'Bad zone', on: await local(7), tz: 'Mars/Crater' });
+ok(!(await cd(QB, { title: 'Sneaky', on: await local(7), owner: QA })) && !(await cd(QA, { title: '', on: await local(7) })) && !(await cd(QA, { title: 'x'.repeat(61), on: await local(7) })), 'only your own, with a name');
+ok((await as(QB, 'select * from public.countdowns')).rows.length === 0 && !!(await as(null, 'select * from public.countdowns')).error, 'nobody else sees them');
+const claim = async () => (await db.query('select * from public.claim_countdown_alerts()')).rows;
+const got = await claim();
+ok(got.map(x => `${x.title} ${x.days}`).sort().join() === 'Eve 1,Exam 7,Party 0,Trip 30' && got.every(x => x.user_id === QA), `at 9 in the morning there: 30, 7, 1 day before and on the day, warn on (${got.map(x => `${x.title} ${x.days}`).sort().join()})`);
+ok((await claim()).length === 0, 'each warning goes out once');
+ok(!!(await as(QA, 'select * from public.claim_countdown_alerts()')).error && !!(await as(QA, 'select * from public.countdown_pushes')).error, 'only the server can ask');
+await as(QA, `update public.countdowns set title = 'Exam!', updated_at = now() - interval '1 hour' where id = '${exam}'`);
+ok((await as(QA, `select title from public.countdowns where id = '${exam}'`)).rows[0].title === 'Exam', 'an older change doesn’t win');
+const hash = 'c'.repeat(64);
+await as(QA, `select public.calendar_link_make('${hash}')`);
+await db.exec(`update public.countdowns set deleted = true where title = 'Twelve'`);
+const f = await (async () => { try { await db.exec('set role service_role'); return (await db.query(`select public.calendar_feed('${hash}') f`)).rows[0].f; } finally { await db.exec('reset role'); } })();
+ok(f && f.countdowns.length === 8 && f.countdowns.every(c => c.title && c.on_day) && !f.countdowns.some(c => c.title === 'Twelve'), 'the calendar link carries countdowns (not deleted ones)');
+await db.exec(`delete from auth.users where id in ('${QA}', '${QB}')`);
+ok((await db.query(`select (select count(*) from public.countdowns)::int + (select count(*) from public.countdown_pushes)::int as n`)).rows[0].n === 0, 'deleting an account takes its countdowns with it');
+}
 const pub = (await db.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1`)).rows.map(r => r.tablename);
-ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items', 'group_messages', 'study_decks'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
+ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items', 'group_messages', 'study_decks', 'countdowns'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

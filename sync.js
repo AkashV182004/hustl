@@ -27,9 +27,9 @@
   let debounce = null;
   // Set when the database doesn't have the Daily Track additions yet (supabase-update.sql not run):
   // priorities and notes then stay on this device, and everything else keeps syncing.
-  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false, noPlans = false, noDecks = false, noTemplates = false;
+  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false, noPlans = false, noDecks = false, noTemplates = false, noCountdowns = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
-  const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag', 'photos'];
+  const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag', 'photos', 'habit'];
   const missingCols = new Set();
   const missingColumn = e => {
     if (!e || !(e.code === '42703' || e.code === 'PGRST204')) return null;
@@ -90,11 +90,11 @@
     ...(r.priority === undefined ? {} : { priority: !!r.priority }),
     ...(r.daily === undefined ? {} : { daily: !!r.daily }), ...(r.day === undefined ? {} : { day: r.day }),
     ...(r.weekdays === undefined ? {} : { weekdays: r.weekdays }), ...(r.subtasks === undefined ? {} : { subtasks: r.subtasks }),
-    ...(r.pos === undefined ? {} : { pos: r.pos }), ...(r.tag === undefined ? {} : { tag: r.tag }), ...(r.photos === undefined ? {} : { photos: r.photos }) });
+    ...(r.pos === undefined ? {} : { pos: r.pos }), ...(r.tag === undefined ? {} : { tag: r.tag }), ...(r.photos === undefined ? {} : { photos: r.photos }), ...(r.habit === undefined ? {} : { habit: r.habit }) });
   const toRow = (t, uid) => {
     const row = { id: t.id, user_id: uid, text: t.text, created_at: t.created_at, done_at: t.done_at, updated_at: t.updated_at, deleted: !!t.deleted,
       priority: !!t.priority, daily: !!t.daily, day: t.day || null, weekdays: t.weekdays || null,
-      subtasks: t.subtasks && t.subtasks.length ? t.subtasks : null, pos: t.pos ?? null, tag: t.tag || null, photos: t.photos && t.photos.length ? t.photos : null };
+      subtasks: t.subtasks && t.subtasks.length ? t.subtasks : null, pos: t.pos ?? null, tag: t.tag || null, photos: t.photos && t.photos.length ? t.photos : null, habit: t.habit || null };
     missingCols.forEach(c => delete row[c]);
     return row;
   };
@@ -300,6 +300,12 @@
         else await pushChanged('task_templates', H.state.templates, t => ({ id: t.id, user_id: uid, name: t.name, items: t.items, deleted: !!t.deleted, updated_at: t.updated_at }), H.saveTemplates);
       }
 
+      // 12) Countdowns.
+      if (!noCountdowns) {
+        if (!(await pullChanged('countdowns', 'id,title,on_day,deck,warn,tz,deleted,updated_at', uid, H.mergeCountdowns))) noCountdowns = true;
+        else await pushChanged('countdowns', H.state.countdowns, c => ({ id: c.id, user_id: uid, title: c.title, on_day: c.on_day, deck: c.deck || null, warn: c.warn !== false, tz: c.tz || null, deleted: !!c.deleted, updated_at: c.updated_at }), H.saveCountdowns);
+      }
+
       if (cursor) await H.store.set(cursorKey, cursor);
       lastSync = new Date().toISOString();
       await H.store.set('lastSync', lastSync);
@@ -390,11 +396,12 @@
     const onMove = ({ new: r }) => { const m = r && H.state.goalMoves.find(x => x.id === r.id); if (!m || iso(r.updated_at) !== m.updated_at) schedule(150); };
     const onPlan = ({ new: r }) => { const p = r && H.state.plans.find(x => x.day === r.day); if (!p || iso(r.updated_at) !== p.updated_at) schedule(150); };
     const onDeck = ({ new: r }) => { const d = r && H.state.decks.find(x => x.id === r.id); if (!d || iso(r.updated_at) !== d.updated_at) schedule(150); };
+    const onCountdown = ({ new: r }) => { const c = r && H.state.countdowns.find(x => x.id === r.id); if (!c || iso(r.updated_at) !== c.updated_at) schedule(150); };
     const onBudget = ({ new: r }) => { if (!r || iso(r.updated_at) !== H.state.budget.updated_at) schedule(150); };
     // One channel per table: if a table isn't set up for live updates yet, Supabase refuses that channel
     // only, and the others keep working (the 60-second refresh covers the rest).
     const caughtUp = status => { if (status === 'SUBSCRIBED' && (!lastSync || Date.now() - Date.parse(lastSync) > 5000)) schedule(150); };
-    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget], ['incomes', onIncome], ['money_repeats', onRepeat], ['money_goals', onGoal], ['money_goal_moves', onMove], ['day_plans', onPlan], ['study_decks', onDeck]].map(([table, fn]) =>
+    live = [['tasks', onTask], ['completion_log', onLog], ['notes', onNote], ['alarms', onAlarm], ['expenses', onExpense], ['money_budget', onBudget], ['incomes', onIncome], ['money_repeats', onRepeat], ['money_goals', onGoal], ['money_goal_moves', onMove], ['day_plans', onPlan], ['study_decks', onDeck], ['countdowns', onCountdown]].map(([table, fn]) =>
       sb.channel(`hustl-${table}-${session.user.id}`)
         .on('postgres_changes', { event: '*', schema: 'public', table, filter }, fn)
         .subscribe(caughtUp));
@@ -500,7 +507,7 @@
     // Queue every local change.
     H.on((type, detail) => {
       if (type === 'tasks') { detail.forEach(t => outbox.add(t.id)); saveOutbox(); updateAir(); schedule(); }
-      else if (type === 'log' || type === 'notes' || type === 'alarms' || type === 'expenses' || type === 'budget' || type === 'plans' || type === 'decks' || type === 'templates') schedule();
+      else if (type === 'log' || type === 'notes' || type === 'alarms' || type === 'expenses' || type === 'budget' || type === 'plans' || type === 'decks' || type === 'templates' || type === 'countdowns') schedule();
     });
 
     if (cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase) {

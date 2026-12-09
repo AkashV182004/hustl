@@ -3,7 +3,7 @@
 //   POST {"type":"due"}    — from the database's schedule (every 30 s), with the x-cron-secret header:
 //                            push every reminder that has just come due to all of its owner's devices,
 //                            the morning summaries whose time has come, new chat messages, report alerts,
-//                            bills coming up, split news and shared list news.
+//                            bills coming up, countdowns, split news and shared list news.
 //   POST {"type":"added", "alarm_id", "endpoint"} — from the app, signed in: tell the owner's other devices
 //                            that a reminder was added (the device that added it is left out).
 //
@@ -11,7 +11,7 @@
 //                            (the 30-second run is the backstop).
 //
 // ctx = { db, send(subscription, message), env: { CRON_SECRET }, now() }
-// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimLists(), claimGroups(senderId | null), claimFriends(), claimEvenings(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
+// db  = { advanceAlarms(), claimMessages(senderId | null), claimReports(), claimBills(), claimSplits(), claimLists(), claimGroups(senderId | null), claimFriends(), claimEvenings(), claimCountdowns(), claimSummaries(), dueAlarms(nowISO), markPushed(id, atISO), subscriptionsFor(userId), deleteSubscription(endpoint),
 //         userFromToken(jwt), alarmFor(id, userId) }
 
 export const CORS = {
@@ -123,6 +123,23 @@ export async function sendBills(ctx) {
   for (const m of billMessages(await ctx.db.claimBills())) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(m.to), m.message);
   return sent;
 }
+// "⏳ 7 days: Semester exam". Several for one person become one notification.
+export function countdownMessages(rows) {
+  const by = new Map();
+  for (const r of rows) by.set(r.user_id, [...(by.get(r.user_id) || []), r]);
+  return [...by].map(([to, list]) => {
+    const line = r => r.days === 0 ? `${r.title}: today is the day` : `${r.title}: ${r.days === 1 ? 'tomorrow' : `in ${r.days} days`}`;
+    list.sort((a, b) => a.days - b.days);
+    const one = list.length === 1 ? list[0] : null;
+    return { to, message: { kind: 'countdown', title: one ? (one.days === 0 ? `⏳ ${one.title} is today` : `⏳ ${one.days === 1 ? 'Tomorrow' : `${one.days} days`}: ${one.title}`) : `⏳ ${list.length} days coming up`,
+      body: one ? (one.days === 0 ? 'Good luck! You’ve got this.' : 'Open Hustl to get ready.') : list.slice(0, 4).map(line).join('\n'), tag: 'countdown' } };
+  });
+}
+export async function sendCountdowns(ctx) {
+  let sent = 0;
+  for (const m of countdownMessages(await ctx.db.claimCountdowns())) sent += await pushToAll(ctx, await ctx.db.subscriptionsFor(m.to), m.message);
+  return sent;
+}
 export function splitMessage(e) {
   const what = `${rupees(e.amount)} for ${e.note}`;
   const body = !e.preview ? 'Open Hustl to see it.'
@@ -204,6 +221,7 @@ export async function handle(req, ctx) {
     out.messages = await extra('messages', () => sendMessages(ctx));
     out.reports = await extra('reports', () => sendReportAlerts(ctx));
     out.bills = await extra('bills', () => sendBills(ctx));
+    out.countdowns = await extra('countdowns', () => sendCountdowns(ctx));
     out.splits = await extra('splits', () => sendSplits(ctx));
     out.lists = await extra('lists', () => sendLists(ctx));
     out.groups = await extra('groups', () => sendGroups(ctx));

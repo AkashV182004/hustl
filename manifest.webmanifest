@@ -38,13 +38,14 @@
   ],
   "shortcuts": [
     {
-      "name": "Tasks",
-      "short_name": "Tasks",
-      "url": "./#tasks",
+      "name": "Add a task",
+      "short_name": "Add task",
+      "url": "./?go=task#tasks",
       "icons": [
         {
-          "src": "icons/icon-192.png",
-          "sizes": "192x192"
+          "src": "icons/sc-task.png",
+          "sizes": "96x96",
+          "type": "image/png"
         }
       ]
     },
@@ -54,8 +55,33 @@
       "url": "./?go=reminder#tasks",
       "icons": [
         {
-          "src": "icons/icon-192.png",
-          "sizes": "192x192"
+          "src": "icons/sc-reminder.png",
+          "sizes": "96x96",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Add spending",
+      "short_name": "Spending",
+      "url": "./?go=spend#money",
+      "icons": [
+        {
+          "src": "icons/sc-spend.png",
+          "sizes": "96x96",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Ask Hustl AI",
+      "short_name": "Hustl AI",
+      "url": "./?go=ai#ai",
+      "icons": [
+        {
+          "src": "icons/sc-ai.png",
+          "sizes": "96x96",
+          "type": "image/png"
         }
       ]
     },
@@ -65,8 +91,9 @@
       "url": "./#chats",
       "icons": [
         {
-          "src": "icons/icon-192.png",
-          "sizes": "192x192"
+          "src": "icons/sc-chats.png",
+          "sizes": "96x96",
+          "type": "image/png"
         }
       ]
     }

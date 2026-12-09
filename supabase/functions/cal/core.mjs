@@ -1,4 +1,4 @@
-// The "cal" server function's logic: your tasks, reminders and group events as an .ics calendar (RFC 5545),
+// The "cal" server function's logic: your tasks, reminders, group events and countdowns as an .ics calendar (RFC 5545),
 // for Google Calendar or the iPhone calendar to subscribe to. Plain JavaScript, so tests/calfn.mjs can run it in Node.
 
 export async function hashToken(token) {
@@ -65,6 +65,11 @@ export function calendar(feed, now = new Date()) {
     if (!idOk(e.id) || !e.title || isNaN(at)) continue;
     ev([`UID:event-${e.id}@hustl`, `DTSTART:${utc(new Date(at))}`, 'DURATION:PT2H', `SUMMARY:${esc('📅 ' + e.title + (e.grp ? ` (${e.grp})` : ''))}`,
       ...(e.place ? [`LOCATION:${esc(e.place)}`] : []), `DESCRIPTION:${esc([e.grp ? `Group: ${e.grp}` : '', SAY[e.answer] || 'Answer in Hustl'].filter(Boolean).join('\n'))}`, 'CATEGORIES:Event']);
+  }
+  for (const c of (feed && feed.countdowns) || []) {   // "Semester exam": the day itself, all day
+    if (!idOk(c.id) || !c.title || !/^\d{4}-\d{2}-\d{2}$/.test(String(c.on_day || ''))) continue;
+    ev([`UID:countdown-${c.id}@hustl`, `DTSTART;VALUE=DATE:${dateOnly(c.on_day)}`, `DTEND;VALUE=DATE:${nextDate(c.on_day)}`, `SUMMARY:${esc('⏳ ' + c.title)}`,
+      'TRANSP:TRANSPARENT', 'CATEGORIES:Countdown']);
   }
   L.push('END:VCALENDAR');
   return L.map(fold).join('\r\n') + '\r\n';

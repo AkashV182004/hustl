@@ -100,12 +100,13 @@ YOURS
 | Name (display name), user IDs | yes | no | yes (only with an account) | account, app functionality |
 | Other in-app messages, photos (also a profile picture and photos on tasks), voice recordings (voice notes) | yes | no | yes | app functionality |
 | Financial info: other (spending notes, budgets) | yes | no¹ | yes | app functionality |
-| App activity: other user-generated content (tasks, notes, reminders, lists) | yes | yes¹ | yes | app functionality |
+| App activity: other user-generated content (tasks and the days daily ones were ticked, countdowns, notes, reminders, lists) | yes | yes¹ | yes | app functionality |
 | Device or other IDs (push address) | yes | no | yes | notifications |
 | Location, contacts, health, browsing history | no | | | |
 
 ¹ Sent to Google Gemini only when the person uses Hustl AI (Money only if they allow it). Google counts a transfer the user starts, with clear notice, as not "sharing"; declaring it as shared is the cautious answer.
 Audio for speech-to-text goes to the phone's own speech service, not to Hustl.
+The optional Hustl PIN app lock keeps only a salted hash of the PIN on the device; nothing about it is collected.
 
 **App access for reviewers:** make a test account in the app just for them and give its username and password in Play Console (never in this repository). Give it a friend so chat can be reviewed.
 

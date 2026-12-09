@@ -1,4 +1,4 @@
--- Hustl update 2.25 (photos on tasks, templates, calendar link; end-to-end encryption, pins, events, challenge photos; study sets, replies, reactions, deleting, polls, tasks for friends, challenges, profile pictures; voice notes, group chats, evening check-in, reporting AI answers; day plans, shared lists, streak board; category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
+-- Hustl update 2.26 (habit report, countdowns; photos on tasks, templates, calendar link; end-to-end encryption, pins, events, challenge photos; study sets, replies, reactions, deleting, polls, tasks for friends, challenges, profile pictures; voice notes, group chats, evening check-in, reporting AI answers; day plans, shared lists, streak board; category budgets, bill reminders, savings goals, splits; steps, order and tags for tasks; chat notifications, repeating reminders, report alerts, 18+; block and report; income and repeating money; weekly repeats, morning summary; account: recovery code, change password, delete account; the Money tab; Hustl AI; daily tasks, reminder alarms, push): run once in Supabase → SQL Editor → New query → Run. Safe to run again.
 -- Adds: the expense tracker (expenses and a monthly budget, synced between your devices); daily tasks; "Important Reminders"
 -- with a date and time (alarms); the device list for notifications that arrive even when Hustl is closed; and live updates.
 -- (Already in supabase.sql for new projects. The every-30-seconds schedule is in supabase-push-schedule.sql.)
@@ -2866,9 +2866,94 @@ begin
       from public.group_messages m join public.group_chats g on g.id = m.group_id
       join public.group_members gm on gm.group_id = m.group_id and gm.user_id = me and gm.status = 'joined'
       where m.event is not null and not m.deleted and m.body is not null
-      order by m.created_at desc limit 100) x), '[]'::jsonb));
+      order by m.created_at desc limit 100) x), '[]'::jsonb),
+    'countdowns', coalesce((select jsonb_agg(x) from (
+      select c.id, c.title, c.on_day from public.countdowns c
+      where c.user_id = me and not c.deleted and c.on_day >= current_date - 7
+      order by c.on_day limit 50) x), '[]'::jsonb));
 end $$;
 revoke all on function public.calendar_feed(text) from public, anon, authenticated;
 grant execute on function public.calendar_feed(text) to service_role;
+
+-- =====================================================================
+-- Hustl update 2.26 (a habit report for daily tasks, countdowns). Safe to run more than once.
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- HABITS — a daily task remembers which days it was ticked: { "from": "2026-12-09", "days": ["2026-12-09", …] }
+-- (about the last year). The app works out the runs and the share of days from it.
+-- ---------------------------------------------------------------------
+alter table public.tasks add column if not exists habit jsonb;
+alter table public.tasks drop constraint if exists tasks_habit_check;
+alter table public.tasks add constraint tasks_habit_check check (habit is null or (jsonb_typeof(habit) = 'object'
+  and jsonb_typeof(habit -> 'days') = 'array' and jsonb_array_length(habit -> 'days') <= 370 and char_length(habit::text) <= 6000));
+
+-- ---------------------------------------------------------------------
+-- COUNTDOWNS — "Semester exam, 12 Feb": days left on the Tasks page. With warn on, a notification comes 30, 7 and
+-- 1 day before and on the day, between 9 and 11 in the morning in the person's time zone (claim_countdown_alerts,
+-- sent by the "push" function). deck: a study set to get through before then (study_decks.id), or null.
+-- ---------------------------------------------------------------------
+create table if not exists public.countdowns (
+  id                uuid primary key,
+  user_id           uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  title             text not null check (char_length(title) between 1 and 60),
+  on_day            date not null,
+  deck              uuid,
+  warn              boolean not null default true,
+  tz                text check (char_length(tz) <= 64),
+  deleted           boolean not null default false,
+  updated_at        timestamptz not null,
+  server_updated_at timestamptz not null default clock_timestamp()
+);
+create index if not exists countdowns_user_changed_idx on public.countdowns (user_id, server_updated_at);
+create index if not exists countdowns_soon_idx on public.countdowns (on_day) where warn and not deleted;
+drop trigger if exists countdowns_before_write on public.countdowns;
+create trigger countdowns_before_write before insert or update on public.countdowns
+  for each row execute function public.money_before_write();
+alter table public.countdowns enable row level security;
+drop policy if exists "countdowns: own rows" on public.countdowns;
+create policy "countdowns: own rows" on public.countdowns for all to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+revoke all on public.countdowns from anon;
+do $$ begin
+  if not exists (select 1 from pg_publication_tables
+                 where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'countdowns') then
+    alter publication supabase_realtime add table public.countdowns;
+  end if;
+end $$;
+
+-- Each warning goes out once.
+create table if not exists public.countdown_pushes (
+  countdown_id uuid not null references public.countdowns (id) on delete cascade,
+  days         integer not null,
+  primary key (countdown_id, days)
+);
+alter table public.countdown_pushes enable row level security;
+revoke all on public.countdown_pushes from public, anon, authenticated;
+
+create or replace function public.claim_countdown_alerts()
+returns table (user_id uuid, title text, on_day date, days integer)
+language plpgsql security definer set search_path = '' as $$
+declare r record; l timestamp; n integer;
+begin
+  for r in select c.id, c.user_id, c.title, c.on_day, c.tz from public.countdowns c
+           where c.warn and not c.deleted and c.tz is not null
+             and c.on_day between current_date - 1 and current_date + 31 loop
+    begin
+      l := now() at time zone r.tz;
+      continue when l::time < time '09:00' or l::time >= time '11:00';
+      n := r.on_day - l::date;
+      continue when n not in (30, 7, 1, 0);
+      insert into public.countdown_pushes (countdown_id, days) values (r.id, n) on conflict do nothing;
+      if found then
+        user_id := r.user_id; title := r.title; on_day := r.on_day; days := n;
+        return next;
+      end if;
+    exception when others then null;   -- one bad row (say, an unknown time zone) never stops the others
+    end;
+  end loop;
+end $$;
+revoke all on function public.claim_countdown_alerts() from public, anon, authenticated;
+grant execute on function public.claim_countdown_alerts() to service_role;
 
 notify pgrst, 'reload schema';

@@ -17,6 +17,7 @@ const db = {
   async claimMessages(sender: string | null) { return must(await sb.rpc('claim_message_pushes', { p_sender: sender })) ?? []; },
   async claimReports() { return must(await sb.rpc('claim_report_alerts')) ?? []; },
   async claimBills() { return must(await sb.rpc('claim_bill_reminders')) ?? []; },
+  async claimCountdowns() { return must(await sb.rpc('claim_countdown_alerts')) ?? []; },
   async claimSplits() { return must(await sb.rpc('claim_split_events')) ?? []; },
   async claimLists() { return must(await sb.rpc('claim_list_events')) ?? []; },
   async claimGroups(sender: string | null) { return must(await sb.rpc('claim_group_pushes', { p_sender: sender })) ?? []; },

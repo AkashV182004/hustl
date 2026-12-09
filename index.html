@@ -17,13 +17,13 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.25.0">
+  <link rel="stylesheet" href="styles.css?v=2.26.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
     try { var c = localStorage.getItem('hustl:color'); if (/^(ocean|forest|rose|plum|slate)$/.test(c)) document.documentElement.dataset.color = c; } catch (e) {}
     // App lock: hide everything until the device verifies the user (see lock.js).
-    try { var l = JSON.parse(localStorage.getItem('hustl:lock') || 'null'); if (l && l.credId) document.documentElement.classList.add('locked'); } catch (e) {}
+    try { var l = JSON.parse(localStorage.getItem('hustl:lock') || 'null'); if (l && (l.credId || l.pin)) document.documentElement.classList.add('locked'); } catch (e) {}
   </script>
 </head>
 <body>
@@ -116,6 +116,12 @@
           <b id="giveCardTitle"></b>
           <ul id="giveCardList"></ul>
         </aside>
+        <!-- Countdowns: days left to an exam, a trip… (countdowns.js) -->
+        <aside class="carry cd-card" id="cdCard" aria-labelledby="cdCardTitle" hidden>
+          <b id="cdCardTitle" class="sr-only">Countdowns</b>
+          <ul class="plain-list" id="cdList"></ul>
+          <div class="row end"><button class="btn ghost small" type="button" id="cdMore">＋ Countdown</button></div>
+        </aside>
         <aside class="carry" id="carryCard" aria-labelledby="carryTitle" hidden>
           <b id="carryTitle"></b>
           <ul id="carryList"></ul>
@@ -171,6 +177,7 @@
                   <button class="tool-btn" type="button" id="calendarBtn">📅 Calendar</button>
                   <button class="tool-btn" type="button" id="planBtn">🗓 Plan</button>
                   <button class="tool-btn" type="button" id="focusBtn">⏱ Focus</button>
+                  <button class="tool-btn" type="button" id="cdOpen">⏳ Countdowns</button>
                   <button class="tool-btn" type="button" id="sharedBtn">👥 Lists</button>
                   <button class="tool-btn" type="button" id="reorderBtn" aria-pressed="false">⇅ Reorder</button>
                 </div>
@@ -313,6 +320,7 @@
             <div class="vu-meter" id="vuMeter" role="img" aria-label="Tasks completed in the last 7 days"></div>
           </figure>
           <button class="btn ghost report-btn" type="button" data-report="tasks">📊 Monthly report</button>
+          <button class="btn ghost report-btn" type="button" id="habitsOpen">📈 Habits</button>
         </div>
       </section>
 
@@ -874,8 +882,9 @@
           <label class="toggle">
             <input type="checkbox" id="lockToggle">
             <span class="toggle-switch" aria-hidden="true"></span>
-            <span>Lock with fingerprint, face or PIN <small>Uses your device's own screen lock. Nothing leaves this device.</small></span>
+            <span>Lock Hustl <small>With your fingerprint, face or screen lock, or a Hustl PIN. Nothing leaves this device.</small></span>
           </label>
+          <div class="row lock-pin-row"><button class="btn ghost small" type="button" id="lockPinSet">🔢 Use a Hustl PIN instead</button></div>
           <p class="note spaced">Lock again after leaving the app:</p>
           <div class="segmented wide" role="radiogroup" aria-label="Lock again after">
             <button class="dial-btn" role="radio" data-lock-after="0" aria-checked="false">Instantly</button>
@@ -1478,6 +1487,7 @@
       <input id="taskEditPhotoIn" type="file" accept="image/*" hidden>
       <p class="dlg-msg" id="taskEditMsg" role="alert"></p>
       <div class="row end">
+        <button class="btn ghost" type="button" id="taskEditHabit" hidden>📈 Habit</button>
         <button class="btn ghost" type="button" id="taskEditTemplate">📋 Save as template</button>
         <button class="btn ghost" type="button" id="taskEditFocus">⏱ Focus</button>
         <button class="btn ghost" type="button" id="taskEditGive">👥 Give</button>
@@ -1507,6 +1517,62 @@
       <div class="row end">
         <button class="btn ghost" type="button" id="tplDelete" hidden>Delete</button>
         <button class="btn ghost" type="button" id="tplCancel">Cancel</button>
+        <button class="btn" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- App lock: setting or checking a Hustl PIN (lock.js) -->
+  <dialog class="dlg" id="pinDlg" aria-labelledby="pinTitle">
+    <form id="pinDlgForm" novalidate>
+      <h3 id="pinTitle">Hustl PIN</h3>
+      <p class="note" id="pinSay"></p>
+      <label class="field-label" for="pinNew" id="pinNewLabel">PIN (4 to 8 numbers)</label>
+      <input id="pinNew" class="field pin-in" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="8">
+      <div id="pinAgainRow">
+        <label class="field-label" for="pinAgain">The same PIN again</label>
+        <input id="pinAgain" class="field pin-in" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="8">
+      </div>
+      <p class="dlg-msg" id="pinMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="pinCancel">Cancel</button>
+        <button class="btn" type="submit" id="pinOk">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Habits: how each daily task is going (habits.js) -->
+  <dialog class="dlg hb-dlg" id="habitDlg" aria-labelledby="habitTitle">
+    <h3 id="habitTitle">📈 Habits</h3>
+    <div id="habitBody"></div>
+    <div class="row end"><button class="btn" type="button" id="habitClose">Close</button></div>
+  </dialog>
+
+  <!-- Countdowns (countdowns.js) -->
+  <dialog class="dlg" id="cdDlg" aria-labelledby="cdTitle">
+    <h3 id="cdTitle">⏳ Countdowns</h3>
+    <div id="cdBody"></div>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="cdNew">＋ New countdown</button>
+      <button class="btn" type="button" id="cdClose">Close</button>
+    </div>
+  </dialog>
+  <dialog class="dlg" id="cdEditDlg" aria-labelledby="cdEditTitle">
+    <form id="cdForm" novalidate>
+      <h3 id="cdEditTitle">New countdown</h3>
+      <label class="field-label" for="cdName">What is it?</label>
+      <input id="cdName" class="field" type="text" maxlength="60" autocomplete="off" placeholder="Semester exam">
+      <label class="field-label" for="cdDay">Day</label>
+      <input id="cdDay" class="field" type="date">
+      <div class="cd-deck-row">
+        <label class="field-label" for="cdDeck">Study set to get through first</label>
+        <select id="cdDeck" class="field"></select>
+      </div>
+      <label class="check-row cd-warn"><input type="checkbox" id="cdWarn" checked> <span>Remind me 30, 7 and 1 day before, and on the day <small>A notification in the morning. Needs sign-in and notifications.</small></span></label>
+      <p class="dlg-msg" id="cdMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="cdDelete" hidden>Delete</button>
+        <button class="btn ghost" type="button" id="cdCancel">Cancel</button>
         <button class="btn" type="submit">Save</button>
       </div>
     </form>
@@ -1824,57 +1890,69 @@
   </dialog>
 
   <!-- Lock screen (shown while html.locked) -->
-  <div class="lock-screen" id="lockScreen" role="dialog" aria-modal="true" aria-labelledby="lockTitle">
+  <div class="lock-screen" id="lockScreen" role="dialog" aria-modal="true" aria-labelledby="lockScreenTitle">
     <div class="lock-card">
       <div class="lock-vinyl" aria-hidden="true">
         <svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
       </div>
-      <h2 id="lockTitle">Hustl is locked</h2>
-      <p>Use your fingerprint, face or device PIN to open your list.</p>
+      <h2 id="lockScreenTitle">Hustl is locked</h2>
+      <p id="lockScreenSay">Use your fingerprint, face or device PIN to open your list.</p>
+      <form class="pin-form" id="pinForm" novalidate hidden>
+        <label class="sr-only" for="pinIn">Hustl PIN</label>
+        <input id="pinIn" class="field pin-in" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="8" placeholder="PIN" enterkeyhint="go">
+      </form>
       <button class="btn lock-btn" id="unlockBtn" type="button">Unlock</button>
       <p class="lock-error" id="lockError" role="alert"></p>
+      <button class="btn ghost small lock-forgot" id="lockForgot" type="button">Forgot it?</button>
+      <div class="lock-forget" id="lockForget" hidden>
+        <p>You can clear Hustl from this device and sign out. Everything that has synced comes back when you sign in again. Anything not synced yet is lost.</p>
+        <button class="btn danger" id="lockWipe" type="button">Clear this device</button>
+        <button class="btn ghost" id="lockKeep" type="button">Go back</button>
+      </div>
     </div>
   </div>
 
-  <script src="i18n.js?v=2.25.0"></script>
-  <script src="config.js?v=2.25.0"></script>
+  <script src="i18n.js?v=2.26.0"></script>
+  <script src="config.js?v=2.26.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.25.0" defer></script>
-  <script src="sync.js?v=2.25.0" defer></script>
-  <script src="vnote.js?v=2.25.0" defer></script>
-  <script src="e2e.js?v=2.25.0" defer></script>
-  <script src="qr.js?v=2.25.0" defer></script>
-  <script src="speak.js?v=2.25.0" defer></script>
-  <script src="talk.js?v=2.25.0" defer></script>
-  <script src="pics.js?v=2.25.0" defer></script>
-  <script src="chat.js?v=2.25.0" defer></script>
-  <script src="groups.js?v=2.25.0" defer></script>
-  <script src="ai.js?v=2.25.0" defer></script>
-  <script src="money.js?v=2.25.0" defer></script>
-  <script src="goals.js?v=2.25.0" defer></script>
-  <script src="split.js?v=2.25.0" defer></script>
-  <script src="account.js?v=2.25.0" defer></script>
-  <script src="summary.js?v=2.25.0" defer></script>
-  <script src="evening.js?v=2.25.0" defer></script>
-  <script src="report.js?v=2.25.0" defer></script>
-  <script src="tour.js?v=2.25.0" defer></script>
-  <script src="notify.js?v=2.25.0" defer></script>
-  <script src="calendar.js?v=2.25.0" defer></script>
-  <script src="planner.js?v=2.25.0" defer></script>
-  <script src="voice.js?v=2.25.0" defer></script>
-  <script src="when.js?v=2.25.0" defer></script>
-  <script src="photos.js?v=2.25.0" defer></script>
-  <script src="templates.js?v=2.25.0" defer></script>
-  <script src="share.js?v=2.25.0" defer></script>
-  <script src="calfeed.js?v=2.25.0" defer></script>
-  <script src="lists.js?v=2.25.0" defer></script>
-  <script src="streaks.js?v=2.25.0" defer></script>
-  <script src="invite.js?v=2.25.0" defer></script>
-  <script src="give.js?v=2.25.0" defer></script>
-  <script src="challenges.js?v=2.25.0" defer></script>
-  <script src="study.js?v=2.25.0" defer></script>
-  <script src="focus.js?v=2.25.0" defer></script>
-  <script src="search.js?v=2.25.0" defer></script>
-  <script src="lock.js?v=2.25.0" defer></script>
+  <script src="app.js?v=2.26.0" defer></script>
+  <script src="sync.js?v=2.26.0" defer></script>
+  <script src="vnote.js?v=2.26.0" defer></script>
+  <script src="e2e.js?v=2.26.0" defer></script>
+  <script src="qr.js?v=2.26.0" defer></script>
+  <script src="speak.js?v=2.26.0" defer></script>
+  <script src="talk.js?v=2.26.0" defer></script>
+  <script src="pics.js?v=2.26.0" defer></script>
+  <script src="chat.js?v=2.26.0" defer></script>
+  <script src="groups.js?v=2.26.0" defer></script>
+  <script src="ai.js?v=2.26.0" defer></script>
+  <script src="money.js?v=2.26.0" defer></script>
+  <script src="goals.js?v=2.26.0" defer></script>
+  <script src="split.js?v=2.26.0" defer></script>
+  <script src="account.js?v=2.26.0" defer></script>
+  <script src="summary.js?v=2.26.0" defer></script>
+  <script src="evening.js?v=2.26.0" defer></script>
+  <script src="report.js?v=2.26.0" defer></script>
+  <script src="tour.js?v=2.26.0" defer></script>
+  <script src="notify.js?v=2.26.0" defer></script>
+  <script src="calendar.js?v=2.26.0" defer></script>
+  <script src="planner.js?v=2.26.0" defer></script>
+  <script src="voice.js?v=2.26.0" defer></script>
+  <script src="when.js?v=2.26.0" defer></script>
+  <script src="photos.js?v=2.26.0" defer></script>
+  <script src="templates.js?v=2.26.0" defer></script>
+  <script src="habits.js?v=2.26.0" defer></script>
+  <script src="countdowns.js?v=2.26.0" defer></script>
+  <script src="share.js?v=2.26.0" defer></script>
+  <script src="calfeed.js?v=2.26.0" defer></script>
+  <script src="lists.js?v=2.26.0" defer></script>
+  <script src="streaks.js?v=2.26.0" defer></script>
+  <script src="invite.js?v=2.26.0" defer></script>
+  <script src="give.js?v=2.26.0" defer></script>
+  <script src="challenges.js?v=2.26.0" defer></script>
+  <script src="study.js?v=2.26.0" defer></script>
+  <script src="focus.js?v=2.26.0" defer></script>
+  <script src="search.js?v=2.26.0" defer></script>
+  <script src="lock.js?v=2.26.0" defer></script>
 </body>
 </html>

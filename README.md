@@ -235,7 +235,7 @@ Track what you spend each month, in rupees.
 - **Share to Hustl** (`share.js`, `share_target` in the manifest, `takeShare` in `sw.js`): on Android, once Hustl is installed,
   it shows in the Share menu. The service worker keeps the words/link/photo in the `share-inbox` cache and opens `?share=1`.
 - **Smart typing** (`when.js`): "call mom tomorrow 6pm", "gym every day at 7am", "water plants every mon and thu", "exam on
-  friday". Worked out on the phone (English only); a chip shows what it understood, ✕ keeps the words as written. A time also
+  friday". Worked out on the phone (Hindi, Tamil and Telugu too since 2.26); a chip shows what it understood, ✕ keeps the words as written. A time also
   sets a reminder.
 - **Templates** (`templates.js`, table `task_templates`): checklists to add as one task with steps or as separate tasks;
   "📋 Save as template" in a task's pop-up.
@@ -248,6 +248,29 @@ Track what you spend each month, in rupees.
   secret in the link is the key).
 - **Spaced review** (`study.js`): Again / Hard / Got it / Easy set when a card comes back (1, 3, 7, 14, 30 days), and
   "🔁 Review today" mixes what's due from every set. The Study button shows how many are due.
+
+## Quick actions, habit report, countdowns, Hustl PIN, smart typing in Indian languages (2.26)
+
+- **Quick actions** (`shortcuts` in the manifest, `icons/sc-*.png`, `takeUrlAction` in `app.js`): press and hold the
+  installed app's icon for Add a task, Set a reminder, Add spending, Ask Hustl AI and Chats. `?go=task|reminder|spend|ai`
+  opens the page with the box ready to type in.
+- **Habit report** (`habits.js`, column `tasks.habit`): a daily or weekly task keeps the days it was ticked
+  (`{from, days}`, up to 370). 📈 Habits under the stats (or 📈 Habit in a daily task's pop-up) shows the run, the best
+  run, this month and an 18-week grid. Days a task isn't meant for don't break a run; today, not yet ticked, doesn't either.
+- **Countdowns** (`countdowns.js`, table `countdowns`): "Semester exam, 12 Feb" shows the days left at the top of Tasks
+  (the nearest three). A study set can be linked: "4 of 10 cards learned · about 1 a day". The `push` function sends a
+  morning reminder 30, 7 and 1 day before and on the day (`claim_countdown_alerts()`, 9–11 am in the person's time zone),
+  and the calendar link shows them as all-day events.
+- **Hustl PIN** (`lock.js`): the app lock can use a 4–8 digit PIN where there's no fingerprint or face unlock, or instead
+  of it. Only a PBKDF2-SHA256 hash (210,000 rounds, random salt) is kept, on the device. Five wrong tries, then a wait that
+  doubles (30 s up to 15 min), kept across reloads. "Forgot it?" clears this device and signs out; synced data comes
+  back on sign-in. While locked, chat and group notifications say only "New message" (the service worker reads the
+  `app-flags` cache).
+- **Smart typing in Hindi, Tamil and Telugu** (`when.js`): "kal shaam 6 baje gym", "कल शाम 6 बजे", "நாளை மாலை 6 மணிக்கு",
+  "రేపు సాయంత్రం 6 గంటలకు", "har somvar", "தினமும்", "ప్రతి శనివారం"; Indian digits work too. Words that only look like a
+  day ("வெள்ளி நகை") are left alone.
+- After `supabase-update.sql`, redeploy both functions:
+  `npx supabase functions deploy push --project-ref <project-ref> --no-verify-jwt --use-api` and the same for `cal`.
 
 ## Hustl AI (the AI tab)
 An assistant powered by **Google Gemini** (`gemini-3.8-flash`). It sees your tasks and reminders and can add tasks,
@@ -332,6 +355,7 @@ npm test
 - `tests/mobile.mjs`: Hustl on an Android phone and an iPhone: fits the screen, tap sizes, no zoom when typing, install / alarm card, Back button, shortcut.
 - `tests/webpush.mjs`, `tests/pushfn.mjs`, `tests/push.mjs`: push encryption (matches the RFC example), the server function, and real pushes into the service worker with the app closed.
 - `tests/aifn.mjs`, `tests/ai.mjs`: the AI server function (request, actions, limit, errors) and the AI tab on a phone.
+- `tests/tasks26.mjs`: quick actions, the habit report, countdowns, the Hustl PIN lock (wrong tries, waits, Forgot it?, quiet notifications) and smart typing in Hindi, Tamil and Telugu.
 - `tests/version.mjs`: one version number in every file, so browsers never mix old and new files.
 
 ## Releasing an update
