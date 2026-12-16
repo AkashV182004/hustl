@@ -46,6 +46,7 @@ export async function device(browser, { name, base, fake, errors, init, ...opts 
     const body = JSON.parse(r.request().postData() || '{}');
     (fake.aiCalls ||= []).push({ device: name, auth: r.request().headers().authorization, body });
     const out = fake.ai ? await fake.ai(body, r.request().headers().authorization) : { status: 503, json: { error: 'not_configured', message: 'Hustl AI isn’t set up yet.' } };
+    if (out.lines) return r.fulfill({ status: 200, contentType: 'application/x-ndjson', headers: cors, body: out.lines.map(l => JSON.stringify(l)).join('\n') + '\n' });   // a streamed answer (voice mode)
     return r.fulfill({ status: out.status || 200, contentType: 'application/json', headers: cors, body: JSON.stringify(out.json) });
   });
   // the "push" Edge Function: record what the app asks it to do

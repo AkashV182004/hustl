@@ -272,6 +272,21 @@ Track what you spend each month, in rupees.
 - After `supabase-update.sql`, redeploy both functions:
   `npx supabase functions deploy push --project-ref <project-ref> --no-verify-jwt --use-api` and the same for `cal`.
 
+## Faster voice mode (2.28)
+
+- **Spoken as it is written** (`voicemode.js`, `ai.js`, `supabase/functions/ai/core.mjs`): voice mode asks the `ai` function for a
+  streamed answer (`stream: true`, lines of JSON: `{ t }` for each piece, then `{ done, status, …the usual answer }`). Gemini is
+  called with `streamGenerateContent`, and the phone speaks each whole sentence as soon as it is complete instead of waiting for
+  the whole answer. An older server sends the answer whole and it is still read aloud.
+- **Thinks less, says less:** voice requests use Gemini's MINIMAL thinking level (LOW if a model refuses it) and a short,
+  answer-first, spoken style. When it only does things (adds a task…), it doesn't wait for a second Gemini answer: the phone
+  says what it did from its own cards.
+- **Hears you sooner:** it answers as soon as the phone marks the words final, or after 1.2 s of quiet, without waiting for the
+  phone to stop listening. Tapping the microphone (or the orb) while Hustl talks cuts in.
+- **Less waiting on the server:** connected apps are looked up while the account is checked, and opening voice mode wakes the
+  function while Hustl says hello.
+- Redeploy the `ai` function (no database change): `npx supabase functions deploy ai --project-ref <project-ref> --no-verify-jwt --use-api`.
+
 ## Voice mode, receipts, connected apps, shared study sets, UPI (2.27)
 
 - **Voice mode** (`voicemode.js`): say “Open voice mode” into any microphone in Hustl (or type it in the task or AI box, tap

@@ -27,9 +27,14 @@ const fakeSpeech = () => {
     if (words) r.onresult && r.onresult({ results: [Object.assign([{ transcript: words }], { isFinal: true })] });
     else r.onerror && r.onerror({ error: 'no-speech' });
     setTimeout(() => r.onend && r.onend(), 0); return true; };
+  // words heard so far, not yet final (the phone is still listening)
+  window.__hear = words => { const r = live; if (!r) return false; r.onresult && r.onresult({ results: [Object.assign([{ transcript: words }], { isFinal: false })] }); return true; };
   window.__isListening = () => !!live;
   window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
-  const synth = { speak(u) { window.__spoken.push(u.text); setTimeout(() => u.onend && u.onend(), 30); }, cancel() {}, getVoices: () => [], speaking: false };
+  // speech takes __speakMs a piece, one piece after another; cancel() cuts it all off
+  window.__speakMs = 30; const queue = []; let timer = 0;
+  const next = () => { timer = 0; const u = queue[0]; if (!u) return; timer = setTimeout(() => { queue.shift(); window.__done = (window.__done || []).concat(u.text); u.onend && u.onend(); next(); }, window.__speakMs); };
+  const synth = { speak(u) { window.__spoken.push(u.text); queue.push(u); if (!timer) next(); }, cancel() { queue.length = 0; clearTimeout(timer); timer = 0; }, getVoices: () => [], speaking: false };
   Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
 };
 const device = (name, opts = {}) => makeDevice(browser, { name, base, fake, errors, ...pixel, locale: 'en-IN', colorScheme: 'light', init: fakeSpeech, ...opts });
@@ -99,6 +104,53 @@ console.log('\n▶ voice mode');
   ok(await listening(page), 'tapping the microphone listens again');
   await page.click('#vmClose');
   ok(await page.evaluate(() => document.documentElement.scrollWidth <= screen.width + 1), 'nothing wider than the phone');
+}
+{
+  // 2.28: the answer is spoken while it arrives, a sentence at a time; tapping the microphone cuts in
+  const { page } = await device('voice-live');
+  await signIn(page, 'live');
+  await page.evaluate(() => window.Hustl.ready);
+  fake.ai = body => body.stream
+    ? { lines: [{ t: 'You have two ' }, { t: 'tasks left today. Buy ' }, { t: 'eggs and call the bank. ' }, { t: 'Want me to plan them?' },
+        { done: true, status: 200, text: 'You have two tasks left today. Buy eggs and call the bank. Want me to plan them?', actions: [], remaining: 900 }] }
+    : { json: { text: 'Old server answer.', actions: [], remaining: 900 } };
+  await page.evaluate(() => window.HustlVoiceMode.open());
+  ok(await spoke(page, 'Hi, I am Hustl'), 'opens with the hello');
+  await listening(page);
+  await page.evaluate(() => window.__say('What is left today?'));
+  ok(await until(page, () => window.__spoken.includes('You have two tasks left today.') && window.__spoken.includes('Buy eggs and call the bank.') && window.__spoken.includes('Want me to plan them?')),
+    'the answer is spoken a sentence at a time as it arrives');
+  const sent = fake.aiCalls.at(-1).body;
+  ok(sent.stream === true && sent.voice === true, 'voice mode asks for a streamed, spoken-style answer');
+  ok(await page.evaluate(() => window.__spoken.filter(t => /two tasks/.test(t)).length === 1), 'nothing is said twice');
+  ok(await listening(page), 'then listens again');
+  ok(await page.evaluate(() => window.HustlAI.log.at(-1).text.startsWith('You have two tasks')), 'the answer is kept in the AI chat as usual');
+
+  // a quiet moment after the words: answered without waiting for the phone to stop listening
+  await page.evaluate(() => window.__hear('Add eggs to my list'));
+  const t0 = Date.now();
+  fake.ai = body => ({ lines: [{ done: true, status: 200, text: '', actions: [{ name: 'add_task', args: { text: 'Eggs' } }], remaining: 900 }] });
+  ok(await until(page, () => window.Hustl.state.tasks.some(t => t.text === 'Eggs' && !t.deleted), null, 4000) && Date.now() - t0 < 3000, 'a short quiet moment after the words is enough (the phone hasn’t stopped listening yet)');
+  ok(await spoke(page, 'Task added: Eggs'), 'only actions and no words: it says what it did, from the card');
+  await listening(page);
+
+  // cutting in: slow speech, then a tap on the microphone while it talks
+  await page.evaluate(() => { window.__speakMs = 800; });
+  fake.ai = () => ({ lines: [{ t: 'First sentence here. ' }, { t: 'Second sentence here. ' }, { t: 'Third sentence here.' }, { done: true, status: 200, text: 'First sentence here. Second sentence here. Third sentence here.', actions: [], remaining: 900 }] });
+  await page.evaluate(() => window.__say('Tell me three things'));
+  ok(await until(page, () => document.getElementById('voiceMode').dataset.mode === 'speaking'), 'speaking…');
+  ok(await page.evaluate(() => document.getElementById('vmMic').getAttribute('aria-label')) === 'Cut in and talk', 'the microphone says it cuts in');
+  await page.click('#vmMic');
+  ok(await listening(page), 'a tap while it talks: it stops and listens at once');
+  await page.waitForTimeout(1200);
+  ok(await page.evaluate(() => !(window.__done || []).includes('Third sentence here.')), 'and doesn’t carry on talking');
+  await page.evaluate(() => { window.__speakMs = 30; });
+
+  // an older server sends the whole answer at once: still spoken
+  fake.ai = () => ({ json: { text: 'Old server answer.', actions: [], remaining: 900 } });
+  await page.evaluate(() => window.__say('Hello?'));
+  ok(await spoke(page, 'Old server answer.'), 'an older server (whole answer at once): still read aloud');
+  await page.click('#vmClose');
 }
 {
   // Signed out: it says why instead of listening

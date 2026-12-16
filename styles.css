@@ -1950,6 +1950,7 @@ html:lang(ta) .stat-name, html:lang(te) .stat-name, html:lang(hi) .stat-name { l
 .voice-mode[data-mode="listening"] .vm-orb span { animation-name: vm-listen; animation-duration: 1.1s; }
 .voice-mode[data-mode="thinking"] .vm-orb { animation: vm-spin 1.6s linear infinite; }
 .voice-mode[data-mode="speaking"] .vm-orb span { animation-name: vm-talk; animation-duration: .7s; }
+.voice-mode[data-mode="speaking"] .vm-orb { cursor: pointer; }   /* tap Hustl to cut in */
 .voice-mode[data-mode="idle"] .vm-orb span { animation-duration: 6s; opacity: .55; }
 @keyframes vm-breathe { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1.04); } }
 @keyframes vm-listen { 0%, 100% { transform: scale(.9); } 50% { transform: scale(1.12); } }

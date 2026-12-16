@@ -471,17 +471,23 @@
       const res = await fetch(cfg.SUPABASE_URL + '/functions/v1/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token },
-        body: JSON.stringify({ messages: history(), context: context(), ...(pic ? { image: { mime: 'image/jpeg', data: pic.data } } : {}) }),
+        body: JSON.stringify({ messages: history(), context: context(), ...(pic ? { image: { mime: 'image/jpeg', data: pic.data } } : {}),
+          ...(opts.voice ? { voice: true } : {}), ...(opts.onText ? { stream: true } : {}) }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 403 && data.error === 'age') { await checkAge(); }
-      if (!res.ok) reply = { role: 'model', error: true, text: data.message || (res.status === 404 ? 'Hustl AI isn’t set up yet.' : 'Hustl AI had a problem. Please try again.') };
+      // Voice mode: the answer arrives as it is written (an older server just sends it whole)
+      const streamed = opts.onText && /ndjson/.test(res.headers.get('content-type') || '');
+      const data = streamed ? await readLines(res, opts.onText) : await res.json().catch(() => ({}));
+      const status = streamed ? Number(data.status) || 502 : res.status;
+      if (status === 403 && data.error === 'age') { await checkAge(); }
+      if (status < 200 || status > 299) reply = { role: 'model', error: true, text: data.message || (status === 404 ? 'Hustl AI isn’t set up yet.' : 'Hustl AI had a problem. Please try again.') };
       else {
         const cards = [];
         for (const a of Array.isArray(data.actions) ? data.actions.slice(0, 10) : []) cards.push(await act(a));
         if (cards.some(c => c.ok)) H.render();
         const pending = cleanPending(data.pending);
-        reply = { role: 'model', text: String(data.text || '').trim() || (cards.length ? 'Done.' : '…'), cards, ...(pending.length ? { pending } : {}) };
+        // No words with the actions (voice mode doesn't wait for them): say what was done, from the cards
+        const said = cards.filter(c => c.ok).map(c => c.label.replace(/[^\p{L}\p{N}\p{M}\s.,:;'’“”"₹%()+-]/gu, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+        reply = { role: 'model', text: String(data.text || '').trim() || (said.length ? (opts.voice ? 'Done. ' + said.join('. ') + '.' : 'Done.') : cards.length ? 'Done.' : '…'), cards, ...(pending.length ? { pending } : {}) };
         if (typeof data.remaining === 'number') els.left.textContent = data.remaining <= 50 ? `${data.remaining} left today` : '';
       }
     } catch {
@@ -495,6 +501,29 @@
     if (!opts.voice && !reply.error && mine === current && window.HustlSpeak && window.HustlSpeak.auto && !$('#screen-ai').hidden && !document.hidden) window.HustlSpeak.say(reply.text, reply.at);
     return reply;
   }
+
+  // Reads a streamed answer: { t } lines go to onText as they come; the last line ({ done, status, … }) is the answer.
+  async function readLines(res, onText) {
+    let last = null, buf = '';
+    const take = line => {
+      if (!line.trim()) return;
+      let o; try { o = JSON.parse(line); } catch { return; }
+      if (o && o.done) last = o;
+      else if (o && typeof o.t === 'string') { try { onText(o.t); } catch {} }
+    };
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf('\n')) >= 0) { take(buf.slice(0, k)); buf = buf.slice(k + 1); }
+    }
+    take(buf);
+    return last || { status: 502, message: 'Hustl AI stopped answering. Please try again.' };
+  }
+  // Wakes the "ai" server function (voice mode opening), so the first question doesn't wait for it to start.
+  function warm() { if (cfg && cfg.SUPABASE_URL && navigator.onLine) fetch(cfg.SUPABASE_URL + '/functions/v1/ai', { method: 'OPTIONS' }).catch(() => {}); }
 
   /* ---------------- Connected apps: "Do it" / "Cancel" ---------------- */
   const chatOf = m => { for (const [id, l] of logs) if (l.includes(m)) return id; return null; };
@@ -804,6 +833,6 @@
   }
 
   addEventListener('hustl:speak', () => { if (H && !$('#screen-ai').hidden) render(); });
-  window.HustlAI = { studyPhoto, send, ready, confirmApp, cancelApp, usePhoto, openLens, scanBill, readBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
+  window.HustlAI = { studyPhoto, send, ready, warm, confirmApp, cancelApp, usePhoto, openLens, scanBill, readBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
   init();
 })();

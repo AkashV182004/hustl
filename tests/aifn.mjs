@@ -207,5 +207,53 @@ ok(follow.contents.at(-2).parts[0].thoughtSignature === 'sig-1' && follow.conten
 ok(follow.toolConfig.functionCallingConfig.mode === 'NONE', 'and allows no further actions');
 ok(data.model === DEFAULT_MODEL, 'says which model answered');
 
+console.log('\n▶ voice mode (2.28): spoken while it is written');
+{
+  const v = buildRequest([{ role: 'user', text: 'What is left today?' }], context, null, null, { voice: true });
+  ok(v.generationConfig.thinkingConfig.thinkingLevel === 'MINIMAL' && v.generationConfig.maxOutputTokens <= 1024, 'voice: thinks as little as it can, short answers');
+  ok(v.systemInstruction.parts[0].text.includes('This is voice mode') && v.systemInstruction.parts[0].text.includes('Begin with the answer itself'), 'voice: told to answer briefly, answer first, no lists');
+  ok(!r.systemInstruction.parts[0].text.includes('This is voice mode'), 'not in the AI tab');
+
+  // Gemini's streamed answer (server-sent events), in uneven chunks
+  const sse = chunks => ({ ok: true, body: new ReadableStream({ start(c) { const e = new TextEncoder(); for (const x of chunks) c.enqueue(e.encode(x)); c.close(); } }) });
+  const ev = parts => 'data: ' + JSON.stringify({ candidates: [{ content: { role: 'model', parts } }] }) + '\r\n\r\n';
+  const streamAnswer = [ev([{ text: 'hmm', thought: true }]) + ev([{ text: 'You have two ' }]).slice(0, 30), ev([{ text: 'You have two ' }]).slice(30),
+    ev([{ text: 'tasks left. Buy milk ' }]), ev([{ text: 'and call the bank.' }, { functionCall: { name: 'add_task', args: { text: 'Call the bank' } }, thoughtSignature: 's1' }])];
+  reset();
+  res = await post({ ...ask, voice: true, stream: true }, { authorization: 'Bearer good' }, ctx({ gemini: () => sse(streamAnswer) }));
+  ok(res.status === 200 && /ndjson/.test(res.headers.get('content-type')), 'stream: answers as lines of JSON');
+  const lines = (await res.text()).trim().split('\n').map(l => JSON.parse(l));
+  const pieces = lines.filter(l => typeof l.t === 'string').map(l => l.t), last = lines.at(-1);
+  ok(pieces.join('') === 'You have two tasks left. Buy milk and call the bank.' && pieces.length === 3, 'each piece of text is passed on as it arrives (thinking left out)');
+  ok(last.done && last.status === 200 && last.text === 'You have two tasks left. Buy milk and call the bank.' && last.actions[0].name === 'add_task' && last.remaining === 2, 'then the whole answer, with its actions');
+  ok(calls[0].url.endsWith(`${DEFAULT_MODEL}:streamGenerateContent?alt=sse`) && JSON.parse(calls[0].init.body).generationConfig.thinkingConfig.thinkingLevel === 'MINIMAL', 'asks Gemini for a streamed answer');
+
+  reset();
+  res = await post({ ...ask, voice: true, stream: true }, { authorization: 'Bearer good' }, ctx({ gemini: () => sse([ev([{ functionCall: { name: 'add_task', args: { text: 'Buy bread' } } }])]) }));
+  const only = (await res.text()).trim().split('\n').map(l => JSON.parse(l)).at(-1);
+  ok(only.done && only.actions.length === 1 && !only.text.startsWith('Added') && calls.length === 1, 'voice: only actions → no second wait for words (the app says what it did)');
+
+  reset();
+  res = await post({ ...ask, voice: true, stream: true }, { authorization: 'Bearer good' }, ctx({ gemini: () => used_up }));
+  const failed = (await res.text()).trim().split('\n').map(l => JSON.parse(l)).at(-1);
+  ok(failed.done && failed.status === 502 && /usage limit/.test(failed.message), 'a problem arrives as the last line, with its status and message');
+
+  reset();
+  res = await post({ ...ask, voice: true, stream: true }, { authorization: 'Bearer good' }, ctx({ adult: false }));
+  const minor = (await res.text()).trim().split('\n').map(l => JSON.parse(l)).at(-1);
+  ok(minor.done && minor.status === 403 && minor.error === 'age' && !calls.length, 'the age check still comes first');
+
+  reset();
+  res = await post({ ...ask, voice: true }, { authorization: 'Bearer good' }, ctx({ gemini: () => (calls.length === 1 ? { ok: false, status: 400, text: async () => '{"error":{"message":"thinking_level MINIMAL is not supported"}}' } : good) }));
+  ok(res.status === 200 && JSON.parse(calls[1].init.body).generationConfig.thinkingConfig.thinkingLevel === 'LOW', 'a model that refuses MINIMAL is asked again with LOW (not with no limit)');
+
+  // a line that drops part-way: what arrived is used
+  reset();
+  const broken = { ok: true, body: new ReadableStream({ n: 0, pull(c) { if (this.n++) c.error(new Error('cut')); else c.enqueue(new TextEncoder().encode(ev([{ text: 'Half an answer.' }]))); } }) };
+  res = await post({ ...ask, voice: true, stream: true }, { authorization: 'Bearer good' }, ctx({ gemini: () => broken }));
+  const cut = (await res.text()).trim().split('\n').map(l => JSON.parse(l)).at(-1);
+  ok(cut.done && cut.status === 200 && cut.text === 'Half an answer.', 'a connection that drops part-way: what arrived is kept');
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);

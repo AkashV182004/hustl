@@ -186,8 +186,17 @@ export function systemPrompt(context = {}) {
   ].join('\n');
 }
 
+// Voice mode (2.28): the answer is read aloud a sentence at a time as it arrives, like a phone call.
+export const VOICE_NOTE = [
+  '',
+  'This is voice mode: they are talking to you out loud, and each sentence you write is read aloud as soon as it is written.',
+  'Begin with the answer itself in a short first sentence. Talk naturally, like a friend on a call, in one to three short sentences:',
+  'no lists, markdown, emojis or links, and say times and amounts the way people say them aloud.',
+  'When you use a tool, say in the same reply, in a few words, what you did (for example "Added buy milk for today.").',
+].join('\n');
+
 /** The generateContent request body. */
-export function buildRequest(messages, context, image = null, apps = null) {   // apps: { list, note } from mcp.mjs
+export function buildRequest(messages, context, image = null, apps = null, opts = {}) {   // apps: { list, note } from mcp.mjs; opts.voice: voice mode
   const turns = (Array.isArray(messages) ? messages : [])
     .filter(m => m && (m.role === 'user' || m.role === 'model') && String(m.text || '').trim())
     .slice(-MAX_TURNS)
@@ -200,10 +209,11 @@ export function buildRequest(messages, context, image = null, apps = null) {   /
     last.parts = [photo, { text: words || '(They sent this photo without a question.)' }];
   }
   return {
-    systemInstruction: { parts: [{ text: systemPrompt(context) + (apps && apps.note ? apps.note : '') }] },
+    systemInstruction: { parts: [{ text: systemPrompt(context) + (opts.voice ? VOICE_NOTE : '') + (apps && apps.note ? apps.note : '') }] },
     contents: turns,
     tools: [{ functionDeclarations: apps && apps.list.length ? [...TOOLS, ...apps.list] : TOOLS }],
-    generationConfig: { maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: 'LOW' } },
+    // Voice mode answers out loud while it is still writing, so it thinks as little as it can (a short answer comes back sooner).
+    generationConfig: opts.voice ? { maxOutputTokens: 1024, thinkingConfig: { thinkingLevel: 'MINIMAL' } } : { maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: 'LOW' } },
   };
 }
 
@@ -230,13 +240,36 @@ export async function handle(req, ctx) {
   try { body = await req.json(); } catch { return json({ error: 'bad_request' }, 400); }
   if (body && body.op === 'apps_check') return checkApp(ctx, user, body.app);
   if (body && body.confirm && typeof body.confirm === 'object') body.image = null;   // a confirm never carries a photo
+  // Voice mode can ask for the answer as it is written: lines of JSON, { t } for each piece of text, then { done, status, …the usual answer }.
+  if (body && body.stream === true && !body.confirm && typeof TransformStream !== 'undefined') {
+    const { readable, writable } = new TransformStream();
+    const w = writable.getWriter(), enc = new TextEncoder();
+    const emit = o => w.write(enc.encode(JSON.stringify(o) + '\n')).catch(() => {});
+    (async () => {
+      let res;
+      try { res = await chat(body, user, ctx, emit); }
+      catch (e) { console.error('ai stream', e && e.message); res = json({ error: 'upstream', message: 'Hustl AI had a problem answering. Please try again.' }, 502); }
+      const data = await res.json().catch(() => ({}));
+      await emit({ done: true, status: res.status, ...data });
+      await w.close().catch(() => {});
+    })();
+    return new Response(readable, { headers: { ...CORS, 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache' } });
+  }
+  return chat(body, user, ctx, null);
+}
+
+// One message to Hustl AI. emit (voice mode, streaming): called with { t } as the answer's words arrive.
+async function chat(body, user, ctx, emit) {
+  const voice = body.voice === true;
   let req_;
-  try { req_ = buildRequest(body.messages, body.context || {}, body.image); }
+  try { req_ = buildRequest(body.messages, body.context || {}, body.image, null, { voice }); }
   catch { return json({ error: 'bad_image', message: 'That photo couldn’t be read. Try another one (JPEG or PNG).' }, 400); }
   const hasPhoto = !!body.image;
   const long = /flash ?cards?|quiz|study set/i.test(String((body.messages || []).at(-1)?.text || ''));   // a longer answer needs longer
   if (!req_.contents.length) return json({ error: 'bad_request', message: 'Say something first.' }, 400);
 
+  // Connected apps are looked up while the account is checked (one wait instead of two).
+  const savedP = ctx.apps && !body.confirm ? ctx.apps(user.id).catch(() => null) : Promise.resolve([]);
   // Google's terms: adults only. The app asks once; without a yes nothing is sent on.
   const adult = await ctx.isAdult(user.id);
   if (adult === null) return json({ error: 'try_again', message: 'Hustl AI couldn’t check your account. Please try again.' }, 503);
@@ -247,11 +280,11 @@ export async function handle(req, ctx) {
   if (count === null) return json({ error: 'limit', message: `That’s today’s ${limit} Hustl AI messages. More tomorrow!` }, 429);
 
   // Connected apps: connect to each (at the same time, each with a time limit) and offer their tools.
-  const saved = ctx.apps && !body.confirm ? ((await ctx.apps(user.id).catch(() => null)) || []).slice(0, MAX_APPS) : [];
+  const saved = ((await savedP) || []).slice(0, MAX_APPS);
   const tried = await Promise.all(saved.map(a => connect(ctx, a).then(conn => ({ conn }), e => ({ failed: { name: a.name, why: says(e) } }))));
   const conns = tried.filter(t => t.conn).map(t => t.conn), failed = tried.filter(t => t.failed).map(t => t.failed);
   const apps = declare(conns);
-  if (saved.length) req_ = buildRequest(body.messages, body.context || {}, body.image, { list: apps.list, note: appsNote(conns, failed) });
+  if (saved.length) req_ = buildRequest(body.messages, body.context || {}, body.image, { list: apps.list, note: appsNote(conns, failed) }, { voice });
 
   // Walk the model list. Every call has a time limit, and the whole walk stays under ~50 s so a phone never
   // waits minutes. Used-up models are remembered and skipped until Google resets them.
@@ -259,7 +292,7 @@ export async function handle(req, ctx) {
   const models = list.length ? list : MODELS;
   const clock = ctx.now || Date.now;
   const started = clock();
-  const ask = (model, ms, body) => ctx.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+  const ask = (model, ms, body, stream = false) => ctx.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ctx.env.GEMINI_API_KEY },
     body: JSON.stringify(body),
@@ -271,12 +304,12 @@ export async function handle(req, ctx) {
   let res = null, detail = '', used = order[0], payload = req_, allQuota = true, lastStatus = 0;
   for (let i = 0; i < order.length; i++) {
     const model = order[i];
-    for (let tries = 0; tries < 2; tries++) {
+    for (let tries = 0; tries < 3; tries++) {
       const left = 50000 - (clock() - started);
       if (left < 4000) break;
       used = model;
       try {
-        res = await ask(model, Math.min((i === 0 ? 10000 : 14000) + (hasPhoto ? 8000 : 0) + (long ? 10000 : 0), left), payload);
+        res = await ask(model, Math.min((i === 0 ? 10000 : 14000) + (hasPhoto ? 8000 : 0) + (long ? 10000 : 0), left), payload, !!emit);
       } catch (e) {
         res = null; allQuota = false; detail = String(e && e.message || e);
         resting.set(model, clock() + 60 * 1000);            // no answer in time: give it a minute
@@ -289,7 +322,8 @@ export async function handle(req, ctx) {
       if (quota) { resting.set(model, nextPacificMidnight(clock())); break; }   // used up until Google's reset
       allQuota = false;
       if (res.status === 400 && /thinking/i.test(detail) && payload.generationConfig.thinkingConfig) {
-        payload = { ...payload, generationConfig: { maxOutputTokens: payload.generationConfig.maxOutputTokens } };   // this model won't take the thinking setting
+        const g = payload.generationConfig;   // this model won't take the thinking setting: from MINIMAL try LOW, then none
+        payload = { ...payload, generationConfig: g.thinkingConfig.thinkingLevel === 'MINIMAL' ? { ...g, thinkingConfig: { thinkingLevel: 'LOW' } } : { maxOutputTokens: g.maxOutputTokens } };
         continue;
       }
       if (res.status === 401 || res.status === 403) break;  // the key itself is the problem
@@ -321,7 +355,7 @@ export async function handle(req, ctx) {
       message: quota ? 'Hustl AI has reached its Google usage limit. Please try again later.'
         : busy ? 'Hustl AI is busy right now. Try again in a minute.' : 'Hustl AI had a problem answering. Please try again.' }, 502);
   }
-  const first = await res.json();
+  const first = emit ? await readStream(res, emit) : await res.json();
   const out = readResponse(first);
   // Connected apps: run the tools that only read, keep the rest for the person to confirm, and give the model the results.
   // Up to 3 rounds. After something has been read from an app, later tools (and deleting things in Hustl) wait for the person.
@@ -364,7 +398,8 @@ export async function handle(req, ctx) {
     if (more.text) out.text = more.text;
   }
   // Only actions and no words: tell the model they were done and ask for its short reply (no more actions).
-  if (!rounds && out.actions.length && !out.text) {
+  // Voice mode doesn't wait for that second answer: the app says what it did from its own cards.
+  if (!rounds && out.actions.length && !out.text && !voice) {
     try {
       const content = first.candidates[0].content;   // sent back unchanged (it carries the model's thought signatures)
       const replies = (content.parts || []).filter(p => p.functionCall).map(p => ({
@@ -400,6 +435,39 @@ Tell me in one or two short sentences what happened.` }] };
     const text = again.ok ? readResponse(await again.json()).text : '';
     return json({ text: text || fallback, done: !r.isError, remaining, model: used });
   } catch { return json({ text: fallback, done: !r.isError, remaining }); }
+}
+
+// Gemini's answer as it is written (server-sent events): each piece of text goes to emit at once, and the pieces are put
+// back together into one ordinary answer (parts kept as sent, so thought signatures go back unchanged). If the line drops
+// part-way, what arrived is used.
+export async function readStream(res, emit) {
+  const parts = [];
+  let feedback = null, finish = null, buf = '';
+  const take = line => {
+    if (!line.startsWith('data:')) return;
+    let d;
+    try { d = JSON.parse(line.slice(5).trim()); } catch { return; }
+    if (d.promptFeedback) feedback = d.promptFeedback;
+    const c = d.candidates && d.candidates[0];
+    if (!c) return;
+    if (c.finishReason) finish = c.finishReason;
+    for (const p of (c.content && c.content.parts) || []) {
+      parts.push(p);
+      if (typeof p.text === 'string' && p.text && !p.thought) emit({ t: p.text });
+    }
+  };
+  try {
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf('\n')) >= 0) { take(buf.slice(0, k).replace(/\r$/, '')); buf = buf.slice(k + 1); }
+    }
+    if (buf.trim()) take(buf.trim());
+  } catch (e) { console.error('gemini stream cut', e && e.message); }
+  return { candidates: parts.length || finish ? [{ content: { role: 'model', parts }, ...(finish ? { finishReason: finish } : {}) }] : [], ...(feedback ? { promptFeedback: feedback } : {}) };
 }
 
 // Settings → Connected apps → Check: can Hustl reach it, and which tools does it offer? (No Gemini, no message counted.)

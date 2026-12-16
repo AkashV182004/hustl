@@ -1,7 +1,8 @@
 /* Voice mode: talk to Hustl hands-free, like a phone assistant. Say "Open voice mode" into any microphone in Hustl (or type it,
    tap 🎙️ in the AI tab, or press and hold the Hustl icon → Voice mode). Hustl says hello, listens, asks Hustl AI (ai.js, the same
    assistant and the same actions as the AI tab: tasks, reminders, spending…), reads the answer aloud and listens again.
-   Say "stop" or "bye", or tap ✕, to finish. Listening uses the phone's own speech service (as voice.js does); Hustl never records
+   Say "stop" or "bye", or tap ✕, to finish. 2.28: answers are spoken a sentence at a time as they arrive (no waiting for the
+   whole answer), it stops listening as soon as you finish talking, and tapping the microphone while it talks cuts in. Listening uses the phone's own speech service (as voice.js does); Hustl never records
    or keeps the sound. It listens only while this screen is open, never in the background. */
 (() => {
   'use strict';
@@ -16,7 +17,7 @@
   const YES = /^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go\s+ahead|do\s+it|please\s+do|confirm|haan?|ha|sari|avunu)\b[\s\w,.!]*$/i;
   const NO = /^\s*(?:no|nope|nah|don'?t|do\s+not|cancel|stop\s+that|wait|nahi|illa|vaddu|kaadu)\b[\s\w,.!']*$/i;
   const els = { dlg: $('#voiceMode'), orb: $('#vmOrb'), state: $('#vmState'), heard: $('#vmHeard'), reply: $('#vmReply'), mic: $('#vmMic'), close: $('#vmClose'), go: $('#vmGo') };
-  let H = null, mode = 'off', rec = null, run = 0, misses = 0, greeted = false, asking = null;   // asking: { m, i } an app action waiting for yes/no   // run: changes on every open/close, so late callbacks from an old one do nothing
+  let H = null, mode = 'off', rec = null, hush = 0, run = 0, misses = 0, greeted = false, asking = null;   // asking: { m, i } an app action waiting for yes/no   // run: changes on every open/close, so late callbacks from an old one do nothing
 
   const isOpen = () => !!(els.dlg && els.dlg.open);
   function set(m, text) {
@@ -24,7 +25,7 @@
     els.dlg.dataset.mode = m;
     els.state.textContent = text;
     els.mic.setAttribute('aria-pressed', String(m === 'listening'));
-    els.mic.setAttribute('aria-label', m === 'listening' ? 'Stop listening' : 'Talk');
+    els.mic.setAttribute('aria-label', m === 'listening' ? 'Stop listening' : m === 'speaking' ? 'Cut in and talk' : 'Talk');
     els.mic.disabled = m === 'thinking';
   }
   function goButton(label, fn) {
@@ -35,30 +36,64 @@
   }
 
   /* ---- Speaking ---- */
+  // A speaker reads an answer aloud while it is still arriving: push() each new piece, end() when it is all there.
+  // Every whole sentence is spoken as soon as it is complete. finished resolves when all of it has been said, or it was cut off.
   let talking = null;
-  function quiet() { if (talking) { const t = talking; talking = null; clearTimeout(t.guard); t.done(); } if (canSpeak) synth.cancel(); }
-  // Reads it aloud; resolves when finished (or at once without a voice). Some phones never say they finished: a guard timer does.
-  function say(text) {
-    quiet();
-    if (!canSpeak || !String(text).trim()) return Promise.resolve();
-    const S = window.HustlSpeak, parts = S ? S.pieces(text) : [String(text)], lang = S ? S.langOf(text) : 'en-IN';
-    if (!parts.length) return Promise.resolve();
-    return new Promise(done => {
-      const t = talking = { done, guard: 0 };
-      const voices = synth.getVoices(), pick = voices.find(v => v.lang.replace('_', '-') === lang) || voices.find(v => v.lang.slice(0, 2) === lang.slice(0, 2));
-      const finish = () => { if (talking !== t) return; talking = null; clearTimeout(t.guard); done(); };
-      t.guard = setTimeout(finish, 2500 + String(text).length * 110);
-      parts.forEach((p, i) => {
-        const u = new SpeechSynthesisUtterance(p);
-        u.lang = lang; if (pick) u.voice = pick;
-        if (i === parts.length - 1) { u.onend = finish; u.onerror = finish; }
-        synth.speak(u);
-      });
-    });
+  function quiet() { const t = talking; talking = null; if (t) t.stop(); if (canSpeak) synth.cancel(); }
+  // The phone's best voice for that language (the natural-sounding ones first)
+  function voiceFor(lang) {
+    const v = synth.getVoices() || [], same = v.filter(x => x.lang.replace('_', '-') === lang), near = same.length ? same : v.filter(x => x.lang.slice(0, 2) === lang.slice(0, 2));
+    return near.find(x => /natural|neural|enhanced|premium|online/i.test(x.name)) || near.find(x => /google/i.test(x.name)) || near[0] || null;
   }
+  const STOP = /[.!?।…]+["”’)]*(?=\s)|\n/g;   // where a sentence ends (a stop followed by a space: "3.5" is not one)
+  function speaker() {
+    quiet();
+    let buf = '', open = 0, ended = false, left = 0, guard = 0, done;
+    const sp = { finished: new Promise(r => { done = r; }) };
+    const finish = () => { if (talking !== sp) return; talking = null; clearTimeout(guard); done(); };
+    const check = () => { if (ended && open <= 0) finish(); };
+    const speak = text => {
+      if (!canSpeak) return;
+      const S = window.HustlSpeak;
+      for (const p of S ? S.pieces(text) : [String(text).trim()].filter(Boolean)) {
+        const lang = S ? S.langOf(p) : 'en-IN', u = new SpeechSynthesisUtterance(p), v = voiceFor(lang);
+        u.lang = lang; if (v) u.voice = v; u.rate = 1.05;
+        let over = false;
+        const end = () => { if (over) return; over = true; open--; left -= p.length; check(); };
+        u.onend = end; u.onerror = end;
+        open++; left += p.length;
+        synth.speak(u);
+      }
+    };
+    sp.push = t => {
+      if (talking !== sp || !t) return;
+      buf += t;
+      let cut = 0, m;
+      STOP.lastIndex = 0;
+      while ((m = STOP.exec(buf))) cut = m.index + m[0].length;
+      if (!cut && buf.length > 160) { const k = Math.max(buf.lastIndexOf(', ', 150), buf.lastIndexOf(' ', 150)); if (k > 40) cut = k + 1; }   // a long run with no stop
+      if (cut) { speak(buf.slice(0, cut)); buf = buf.slice(cut); }
+    };
+    // Some phones never say they finished: a guard timer does.
+    sp.end = () => {
+      if (talking !== sp) return sp.finished;
+      ended = true;
+      if (buf.trim()) speak(buf);
+      buf = '';
+      if (!canSpeak) open = 0;
+      check();
+      if (talking === sp) guard = setTimeout(finish, 2500 + Math.max(0, left) * 110);
+      return sp.finished;
+    };
+    sp.stop = () => { clearTimeout(guard); done(); };
+    talking = sp;
+    return sp;
+  }
+  // Reads it aloud; resolves when finished (or at once without a voice).
+  function say(text) { const sp = speaker(); sp.push(String(text || '')); return sp.end(); }
 
   /* ---- Listening ---- */
-  function stopListening() { const r = rec; rec = null; if (r) { r.onresult = r.onerror = r.onend = null; try { r.abort(); } catch {} } }
+  function stopListening() { clearTimeout(hush); const r = rec; rec = null; if (r) { r.onresult = r.onerror = r.onend = null; try { r.abort(); } catch {} } }
   function listen() {
     if (!isOpen()) return;
     stopListening(); quiet();
@@ -67,11 +102,20 @@
     let heard = '', err = null;
     r.lang = (window.HustlVoice && window.HustlVoice.lang) || navigator.language || 'en-IN';
     r.continuous = false; r.interimResults = true; r.maxAlternatives = 1;
-    r.onresult = e => { heard = [...e.results].map(x => x[0] && x[0].transcript || '').join(' ').replace(/\s+/g, ' ').trim(); els.heard.textContent = heard; };
+    // Done as soon as the phone marks the words final, or after a short quiet moment: no waiting for the phone to stop listening
+    const got = () => { if (rec !== r || me !== run || !heard) return; stopListening(); misses = 0; if (H.buzz) H.buzz([12]); handle(heard); };
+    r.onresult = e => {
+      heard = [...e.results].map(x => x[0] && x[0].transcript || '').join(' ').replace(/\s+/g, ' ').trim();
+      els.heard.textContent = heard;
+      clearTimeout(hush);
+      const last = e.results[e.results.length - 1];
+      if (last && last.isFinal) return got();
+      if (heard) hush = setTimeout(got, 1200);
+    };
     r.onerror = e => { err = e.error || 'failed'; };
     r.onend = () => {
       if (rec !== r || me !== run) return;
-      rec = null;
+      clearTimeout(hush); rec = null;
       if (heard) { misses = 0; return handle(heard); }
       if (err === 'not-allowed' || err === 'service-not-allowed') { set('idle', 'Hustl isn’t allowed to use the microphone. Allow it in your phone’s settings.'); return; }
       if (err === 'network') { set('idle', 'Listening needs an internet connection here.'); return; }
@@ -103,21 +147,36 @@
     if (OPEN.test(text)) { set('speaking', 'I’m here.'); els.reply.textContent = 'I’m listening. What should I do?'; await say('I’m listening. What should I do?'); if (me === run) listen(); return; }
     set('thinking', 'Thinking…');
     els.reply.textContent = '';
-    const r = await window.HustlAI.send(text, { chat: 'main', voice: true });
+    // The answer is spoken while it is still arriving: the first sentence starts as soon as it is written.
+    const sp = speaker();
+    let shown = '';
+    const r = await window.HustlAI.send(text, { chat: 'main', voice: true, onText: t => {
+      if (me !== run || !isOpen() || talking !== sp) return;   // closed, or cut in on
+      if (!shown) set('speaking', 'Speaking…');
+      shown += t;
+      els.reply.textContent = shown;
+      sp.push(t);
+    } });
     if (me !== run || !isOpen()) return;
     const answer = r && r.text ? r.text : 'Sorry, something went wrong. Please try again.';
-    els.reply.textContent = answer;
-    if (r && r.problem) return trouble(r.problem, answer);
-    return speakThen(answer, r, 0);
+    if (r && r.problem) { quiet(); els.reply.textContent = answer; return trouble(r.problem, answer); }
+    if (shown && talking !== sp) return;   // they cut in while it was talking
+    // Say whatever wasn't streamed: the rest of it, or a different last word (after a connected app answered)
+    const before = shown.trim();
+    const rest = !before ? answer : answer.startsWith(before) ? answer.slice(before.length) : '\n' + answer;
+    return speakThen(rest, r, 0, sp, before);
   }
   // Says it; then asks about the next app action still waiting (from index i), or listens for what's next.
-  async function speakThen(text, m, i) {
+  // sp/before: a speaker already saying the start of it (streamed), and what it has said.
+  async function speakThen(text, m, i, sp = null, before = '') {
     const me = run;
     const p = m && m.pending ? m.pending.findIndex((x, k) => k >= i && x.status === 'ask') : -1;
     const q = p >= 0 ? ` Should I go ahead: ${m.pending[p].title} in ${m.pending[p].app_name}?` : '';
-    els.reply.textContent = text + q;
+    els.reply.textContent = (before + text + q).trim();
     set('speaking', 'Speaking…');
-    await say(text + q);
+    const s = sp && talking === sp ? sp : speaker();
+    s.push(text + q);
+    await s.end();
     if (me !== run || !isOpen() || mode !== 'speaking') return;
     if (p >= 0) asking = { m, i: p };
     listen();
@@ -146,6 +205,7 @@
       els.reply.textContent = why;
       return trouble(ready, why);
     }
+    window.HustlAI.warm();   // wake the server while Hustl says hello
     // A phone speaks and listens only after a tap on the page (opened from the home-screen icon: not yet).
     if (navigator.userActivation && !navigator.userActivation.hasBeenActive) { greeted = false; set('idle', 'Tap the microphone to start.'); return; }
     greet(me);
@@ -170,6 +230,7 @@
     if (!els.dlg) return;
     els.close.addEventListener('click', close);
     els.dlg.addEventListener('close', () => { if (mode !== 'off') close(); });
+    if (els.orb) els.orb.addEventListener('click', () => { if (mode === 'speaking') { misses = 0; listen(); } });   // tap Hustl to cut in
     els.mic.addEventListener('click', () => { if (mode === 'listening') { stopListening(); set('idle', 'Tap the microphone when you want to talk.'); } else { misses = 0; goButton(); if (!greeted && window.HustlAI && window.HustlAI.ready() === 'ok') greet(); else listen(); } });
     document.addEventListener('visibilitychange', () => { if (document.hidden && isOpen()) { stopListening(); quiet(); set('idle', 'Tap the microphone when you want to talk.'); } });
     for (const b of document.querySelectorAll('[data-voice-mode]')) b.addEventListener('click', open);
