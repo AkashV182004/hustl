@@ -1,12 +1,12 @@
 /* Hustl service worker — cache-first app shell, versioned cache.
    Bump VERSION on every deploy so clients pick up the new files (and the ?v= tags in index.html: tests/version.mjs checks they match). */
-const VERSION = 'hustl-v2.26.0';
+const VERSION = 'hustl-v2.27.0';
 const ASSETS = [
-  './', './index.html', './privacy.html', './terms.html', './delete.html', './lang/ta.json', './lang/hi.json', './lang/te.json', './styles.css', './i18n.js', './app.js', './sync.js', './vnote.js', './e2e.js', './qr.js', './invite.js', './talk.js', './pics.js', './chat.js', './groups.js', './ai.js', './money.js', './goals.js', './split.js', './account.js', './summary.js', './evening.js', './report.js', './tour.js', './notify.js', './calendar.js', './planner.js', './voice.js', './when.js', './photos.js', './templates.js', './habits.js', './countdowns.js', './share.js', './calfeed.js', './lists.js', './streaks.js', './speak.js', './study.js', './give.js', './challenges.js', './focus.js', './search.js', './lock.js', './config.js',
+  './', './index.html', './privacy.html', './terms.html', './delete.html', './lang/ta.json', './lang/hi.json', './lang/te.json', './styles.css', './i18n.js', './app.js', './sync.js', './vnote.js', './e2e.js', './qr.js', './invite.js', './talk.js', './pics.js', './chat.js', './groups.js', './ai.js', './money.js', './goals.js', './split.js', './account.js', './summary.js', './evening.js', './report.js', './tour.js', './notify.js', './calendar.js', './planner.js', './voice.js', './when.js', './photos.js', './receipts.js', './voicemode.js', './apps.js', './templates.js', './habits.js', './countdowns.js', './share.js', './calfeed.js', './lists.js', './streaks.js', './speak.js', './study.js', './deckshare.js', './give.js', './challenges.js', './focus.js', './search.js', './lock.js', './config.js',
   './manifest.webmanifest', './vendor/supabase.js',
   './fonts/playfair.woff2', './fonts/playfair-italic.woff2', './fonts/special-elite.woff2', './fonts/caveat.woff2', './fonts/inter.woff2',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png', './icons/favicon.png',
-  './icons/sc-task.png', './icons/sc-reminder.png', './icons/sc-spend.png', './icons/sc-ai.png', './icons/sc-chats.png',
+  './icons/sc-task.png', './icons/sc-reminder.png', './icons/sc-spend.png', './icons/sc-ai.png', './icons/sc-chats.png', './icons/sc-voice.png',
 ];
 
 self.addEventListener('install', event => {
@@ -94,7 +94,8 @@ self.addEventListener('push', event => {
 // Tapping a reminder notification: open (or focus) Hustl and pass on Snooze / Done.
 self.addEventListener('notificationclick', event => {
   const data = event.notification.data || {}, id = data.alarm;
-  const to = data.kind === 'friend' ? { type: data.go === 'challenges' ? 'challenges' : 'given', url: `./?go=${data.go === 'challenges' ? 'challenges' : 'given'}#tasks` } : data.kind === 'group' && data.group ? { type: 'groups', id: data.group, url: `./?group=${encodeURIComponent(data.group)}#tasks` } : data.kind === 'evening' ? { type: 'evening', url: './?go=evening#tasks' } : data.kind === 'chat' && data.chat ? { type: 'chat', id: data.chat, url: `./?chat=${encodeURIComponent(data.chat)}#chats` } : ['bill', 'split', 'list'].includes(data.kind) ? { type: data.kind + 's', url: `./?go=${data.kind}s#tasks` } : data.kind === 'report' ? { type: 'reports', url: './?go=reports#settings' } : null;
+  const friendGo = ['challenges', 'study'].includes(data.go) ? data.go : 'given';
+  const to = data.kind === 'friend' ? { type: friendGo, url: `./?go=${friendGo}#tasks` } : data.kind === 'group' && data.group ? { type: 'groups', id: data.group, url: `./?group=${encodeURIComponent(data.group)}#tasks` } : data.kind === 'evening' ? { type: 'evening', url: './?go=evening#tasks' } : data.kind === 'chat' && data.chat ? { type: 'chat', id: data.chat, url: `./?chat=${encodeURIComponent(data.chat)}#chats` } : ['bill', 'split', 'list'].includes(data.kind) ? { type: data.kind + 's', url: `./?go=${data.kind}s#tasks` } : data.kind === 'report' ? { type: 'reports', url: './?go=reports#settings' } : null;
   const action = event.action === 'done' || event.action === 'snooze' ? event.action : null;
   event.notification.close();
   event.waitUntil((async () => {

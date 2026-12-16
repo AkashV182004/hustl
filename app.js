@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2.26.0';
+  const APP_VERSION = '2.27.0';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -585,7 +585,7 @@
   };
   // An amount typed by a person ("1,250.50", "₹ 80") → a number, or NaN.
   const parseAmount = v => (typeof v === 'number' ? v : Number(String(v ?? '').replace(/[₹,\s]/g, '')));
-  function checkMoney(kind, { amount, category, note, spent_on }, { future = false } = {}) {
+  function checkMoney(kind, { amount, category, note, spent_on, photos }, { future = false } = {}) {   // photos: receipt photo ids (expenses only)
     const a = money(parseAmount(amount));
     if (!isFinite(a) || a <= 0) return { error: MONEY[kind].ask };
     if (a > MAX_AMOUNT) return { error: 'That amount is too large.' };
@@ -593,7 +593,7 @@
     if (!day) return { error: 'Pick a date.' };
     if (!future && day > dayKey()) return { error: 'That date is in the future.' };
     return { ok: { amount: a, category: MONEY[kind].cats.includes(category) ? category : 'other',
-      note: String(note || '').trim().replace(/\s+/g, ' ').slice(0, 200), spent_on: day } };
+      note: String(note || '').trim().replace(/\s+/g, ' ').slice(0, 200), spent_on: day, ...(kind === 'expense' ? { photos: cleanPhotos(photos) } : {}) } };
   }
   // With an id made from something else (a split, a bill), the same thing is never added twice: it says `already`.
   async function addMoney(kind, input = {}, id = null) {
@@ -632,6 +632,7 @@
       const clean = { id: r.id, amount: a, category: MONEY[kind].cats.includes(r.category) ? r.category : 'other',
         note: String(r.note || '').slice(0, 200), spent_on: day, deleted: !!r.deleted, updated_at: new Date(r.updated_at).toISOString() };
       const local = byId.get(clean.id);
+      if (kind === 'expense') clean.photos = r.photos === undefined ? (local ? cleanPhotos(local.photos) : []) : cleanPhotos(r.photos);   // an older server has no receipts: keep this device's
       if (!local) { list.push(clean); byId.set(clean.id, clean); changed = true; }
       else if (clean.updated_at > local.updated_at) { Object.assign(local, clean); changed = true; }
       if (server && markSynced(byId.get(clean.id), clean.updated_at)) marked = true;
@@ -930,8 +931,8 @@
   const saveDecks = () => store.set('decks', state.decks);
   const cleanCards = v => (Array.isArray(v) ? v : []).filter(c => c && String(c.f ?? '').trim() && String(c.b ?? '').trim()).slice(0, 200).map(c => ({ id: typeof c.id === 'string' && c.id ? c.id.slice(0, 12) : shortId(), f: String(c.f).trim().slice(0, 300), b: String(c.b).trim().slice(0, 300),
     w: (Array.isArray(c.w) ? c.w : []).map(x => String(x ?? '').trim().slice(0, 150)).filter(Boolean).slice(0, 3), box: Math.min(5, Math.max(0, Math.round(Number(c.box)) || 0)), due: cleanDay(c.due) }));
-  async function addDeck(title, cards, { empty = false } = {}) {
-    const d = { id: uuid(), title: String(title || '').trim().slice(0, 80) || 'Study set', cards: cleanCards(cards), deleted: false, updated_at: nowISO() };
+  async function addDeck(title, cards, { empty = false, id = null } = {}) {
+    const d = { id: typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) && !state.decks.some(x => x.id === id) ? id : uuid(), title: String(title || '').trim().slice(0, 80) || 'Study set', cards: cleanCards(cards), deleted: false, updated_at: nowISO() };
     if (!d.cards.length && !empty) return null;
     state.decks.push(d);
     await saveDecks(); emit('decks', [d]);
@@ -1267,8 +1268,9 @@
     }
     if (q.get('chat')) { const id = q.get('chat'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'chat', id }; return; }
     if (q.get('group')) { const id = q.get('group'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'groups', id }; return; }
-    if (['splits', 'bills', 'lists', 'evening', 'given', 'challenges'].includes(q.get('go'))) { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
+    if (['splits', 'bills', 'lists', 'evening', 'given', 'challenges', 'study'].includes(q.get('go'))) { const type = q.get('go'); history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type }; return; }
     if (q.get('share') === '1') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'share' }; return; }   // share.js
+    if (q.get('go') === 'voice') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'voice' }; return; }   // voicemode.js
     if (q.get('go') === 'reports') { history.replaceState(null, '', location.pathname + '#tasks'); openLater = { type: 'reports' }; return; }
     if (!q.get('alarm') || !['done', 'snooze'].includes(q.get('do'))) return;
     pendingAlarmAction = { id: q.get('alarm'), action: q.get('do') };
@@ -1981,6 +1983,8 @@
     const problem = () => (kind === 'weekly' && !addDaysPick.mask ? 'Pick at least one day.'
       : kind === 'date' && !(cleanDay(els.kindDate.value) >= dayKey()) ? 'Pick today or a later date.' : '');
     els.form.addEventListener('submit', e => {
+      // "Open voice mode" typed (or said) as a task: voice mode opens instead (voicemode.js)
+      if (window.HustlVoiceMode && window.HustlVoiceMode.wants(els.input.value)) { e.preventDefault(); e.stopImmediatePropagation(); els.input.value = ''; els.input.dispatchEvent(new Event('input', { bubbles: true })); window.HustlVoiceMode.open(); return; }
       const bad = els.input.value.trim() && problem();
       if (bad) { e.preventDefault(); e.stopImmediatePropagation(); toast(bad); return; }
       setTimeout(() => { setKind('once'); els.form.classList.remove('picking'); addDaysPick.mask = 0; els.kindDate.value = ''; }, 0);   // back to "Just today" for the next one (after the task is saved)
@@ -2261,7 +2265,7 @@
         if (window.HustlSync) window.HustlSync.syncNow();
         return;
       }
-      if (['chat', 'reports', 'splits', 'bills', 'lists', 'groups', 'evening', 'given', 'challenges'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
+      if (['chat', 'reports', 'splits', 'bills', 'lists', 'groups', 'evening', 'given', 'challenges', 'study'].includes(m.type)) { emit('open', { type: m.type, id: m.id }); return; }
       if (m.type !== 'alarm' || !m.id) return;
       if (ringing === m.id) closeAlarm();
       if (m.action === 'done') await completeAlarm(m.id);

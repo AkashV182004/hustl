@@ -1,6 +1,7 @@
 /* Photos on tasks: up to three per task (a notice, a bill, a whiteboard). Each is shrunk to a JPEG on the phone and kept here
    first (works offline and without an account). With an account it is uploaded to the private bucket "task-photos" at
-   {user}/{task}/{photo}.jpg, so your other devices can see it; nobody else can. tasks.photos lists the photo ids. */
+   {user}/{task}/{photo}.jpg, so your other devices can see it; nobody else can. tasks.photos lists the photo ids.
+   Receipt photos on spending (receipts.js, expenses.photos) are kept the same way, at {user}/{expense}/{photo}.jpg. */
 (() => {
   'use strict';
   const MAX = 3, MAX_SIDE = 1280, QUALITY = 0.8, BIG = 25 * 1024 * 1024;
@@ -113,7 +114,7 @@
     H.render(); draw();
     H.toast('Photo removed', { actionLabel: 'Undo', action: async () => { const now = task(); if (now) { await H.setTaskPhotos(now.id, before); H.render(); draw(); } } });
   }
-  async function show(task, id) {
+  async function show(task, id) {   // task: the task's or the expense's id
     const u = await urlOf(task, id);
     if (!u) { H.toast('That photo isn’t on this device yet. Try again when you’re online.'); return; }
     els.img.src = u;
@@ -128,7 +129,7 @@
     try {
       const uid = S().session.user.id, doneKey = 'tphotoUp:' + uid, done = new Set(await H.store.get(doneKey, []));
       let changed = false;
-      for (const t of H.state.tasks) {
+      for (const t of [...H.state.tasks, ...H.state.expenses]) {   // tasks and receipts
         if (t.deleted || !t.photos || !t.photos.length) continue;
         for (const id of t.photos) {
           if (done.has(id)) continue;
@@ -157,7 +158,7 @@
     if (ids.some(id => !kept.has(id))) { ids.forEach(id => kept.add(id)); await H.store.set('tphotoKept', [...kept]); }
   }
   async function tidyHere() {
-    const used = new Set(H.state.tasks.flatMap(t => t.photos || []));
+    const used = new Set([...H.state.tasks, ...H.state.expenses].flatMap(t => t.photos || []));
     const kept = await H.store.get('tphotoKept', []);
     for (const id of kept) if (!used.has(id)) await H.store.set(key(id), null).catch(() => {});
     await H.store.set('tphotoKept', kept.filter(id => used.has(id)));
@@ -171,10 +172,10 @@
     H.on(type => { if (type === 'tasks-merged' && taskId && els.box && els.box.closest('dialog').open) draw(); });
     window.addEventListener('hustl:synced', () => { upload(); tidy(); });
     window.addEventListener('hustl:auth', e => { if (!e.detail.session) tidied = false; });
-    H.on((type, detail) => { if (type === 'tasks' && Array.isArray(detail)) { const ids = detail.flatMap(t => t.photos || []); if (ids.length) track(ids); } });
+    H.on((type, detail) => { if ((type === 'tasks' || type === 'expenses') && Array.isArray(detail)) { const ids = detail.flatMap(t => t.photos || []); if (ids.length) track(ids); } });
     setTimeout(() => tidyHere().catch(() => {}), 5000);
   }
 
-  window.HustlPhotos = { save, urlOf, upload, shrink, MAX };
+  window.HustlPhotos = { save, urlOf, upload, shrink, show, blobOf, MAX };
   init();
 })();

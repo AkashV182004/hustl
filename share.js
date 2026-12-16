@@ -4,7 +4,7 @@
 (() => {
   'use strict';
   const $ = s => document.querySelector(s);
-  const els = { dlg: $('#shareDlg'), form: $('#shareForm'), text: $('#shareText'), when: $('#shareWhen'), photo: $('#sharePhoto'), img: $('#sharePhotoImg'), msg: $('#shareMsg'), cancel: $('#shareCancel') };
+  const els = { dlg: $('#shareDlg'), form: $('#shareForm'), text: $('#shareText'), when: $('#shareWhen'), photo: $('#sharePhoto'), img: $('#sharePhotoImg'), msg: $('#shareMsg'), cancel: $('#shareCancel'), spend: $('#shareSpend') };
   let H = null, file = null, off = false, url = null;
 
   // Title, words and link as one line of text, without saying the same thing twice.
@@ -43,6 +43,7 @@
     if (url) URL.revokeObjectURL(url);
     url = file ? URL.createObjectURL(file) : null;
     els.photo.hidden = !url;
+    els.spend.hidden = !url;   // a bill or a payment screenshot: spending instead of a task
     if (url) els.img.src = url;
     chip();
     els.dlg.showModal();
@@ -79,6 +80,7 @@
     await H.ready;
     els.form.addEventListener('submit', add);
     els.cancel.addEventListener('click', () => { els.dlg.close(); file = null; });
+    els.spend.addEventListener('click', () => { const f = file; els.dlg.close(); file = null; if (f && window.HustlReceipts) window.HustlReceipts.start(f); });
     els.text.addEventListener('input', () => { if (!els.text.value.trim()) off = false; chip(); });
     els.text.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); els.form.requestSubmit(); } });
     if (H.takeOpen('share')) take();

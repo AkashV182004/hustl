@@ -11,7 +11,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const pg = v => (v ? new Date(v).toISOString().replace('Z', '+00:00') : v); // Postgres-style timestamps
 
 export function createFakeServer() {
-  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), task_templates: new Map(), countdowns: new Map(), taskFiles: new Map(), calendar: new Map(), offers: [], challenges: [], pictures: new Map(), device_keys: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
+  const db = { users: new Map(), profiles: new Map(), tasks: new Map(), log: new Map(), notes: new Map(), alarms: new Map(), expenses: new Map(), budgets: new Map(), incomes: new Map(), money_repeats: new Map(), money_goals: new Map(), money_goal_moves: new Map(), splits: [], day_plans: new Map(), lists: [], groups: [], group_messages: [], ai_reports: [], study_decks: new Map(), task_templates: new Map(), countdowns: new Map(), taskFiles: new Map(), calendar: new Map(), offers: [], challenges: [], pictures: new Map(), device_keys: [], streak_share: new Map(), summary: new Map(), notify: new Map(), ages: new Map(), mcp: [], deckOffers: [], upi: new Map(), admins: new Set(), blocks: [], reports: [], follows: [], messages: [], files: new Map() };
   const subscribers = new Set();
   const emit = (table, eventType, row) => subscribers.forEach(fn => fn({ table, eventType, new: { ...row } }));
   let clock = 0;
@@ -116,6 +116,49 @@ export function createFakeServer() {
         if (api.reportsFull) return { data: { ok: false, error: 'too_many' } };
         db.reports.push({ reporter: uid, reported: t, reason: p.args.p_reason, details: p.args.p_details, include: p.args.p_include, messages: p.args.p_messages });
         return { data: { ok: true } };
+      }
+      // 2.27 connected apps (rules checked for real in tests/sql.mjs); keys kept apart, never returned
+      if (['mcp_list', 'mcp_save', 'mcp_delete'].includes(p.fn)) {
+        if (api.no227) return { error: { code: 'PGRST202', message: `Could not find the function public.${p.fn} in the schema cache` } };
+        const a = p.args || {};
+        if (p.fn === 'mcp_list') return { data: db.mcp.filter(x => x.user_id === uid).map(({ key, user_id, ...x }) => ({ ...x, has_key: !!key })) };
+        if (p.fn === 'mcp_delete') { db.mcp = db.mcp.filter(x => !(x.id === a.p_id && x.user_id === uid)); return { data: null }; }
+        if (!String(a.p_name || '').trim() || !/^https:\/\/[a-z0-9.-]+\.[a-z0-9-]+(\/\S*)?$/i.test(a.p_url || '')) return { error: { code: '23514', message: 'new row violates check constraint' } };
+        let row = a.p_id ? db.mcp.find(x => x.id === a.p_id && x.user_id === uid) : null;
+        if (a.p_id && !row) return { error: { message: 'not found' } };
+        if (!row) { if (db.mcp.filter(x => x.user_id === uid).length >= 5) return { error: { message: 'at most 5 connected apps' } }; row = { id: randomUUID(), user_id: uid, key: null, created_at: tick() }; db.mcp.push(row); }
+        else if (row.url !== a.p_url && a.p_key == null && row.key) return { error: { message: 'enter the key again for the new address' } };
+        Object.assign(row, { name: a.p_name, url: a.p_url, enabled: a.p_enabled !== false });
+        if (a.p_key != null) row.key = a.p_key || null;
+        return { data: row.id };
+      }
+      // 2.27 shared study sets and UPI IDs (rules checked for real in tests/sql.mjs)
+      if (['deck_give', 'deck_answer', 'deck_unsend', 'my_deck_offers', 'upi_set', 'upi_mine', 'upi_to_pay'].includes(p.fn)) {
+        if (api.no227) return { error: { code: 'PGRST202', message: `Could not find the function public.${p.fn} in the schema cache` } };
+        const a = p.args || {}, o = db.deckOffers.find(x => x.id === a.p_id), nm = id => db.profiles.get(id).display_name;
+        (api.deckCalls ||= []).push({ uid, fn: p.fn, args: a });
+        if (p.fn === 'my_deck_offers') return { data: db.deckOffers.filter(x => (x.from === uid || x.to === uid) && !isBlocked(x.from, x.to)).map(x => ({ id: x.id, title: x.title, n: x.cards.length, status: x.status, mine: x.from === uid,
+          cards: x.to === uid && x.status === 'offered' ? x.cards : null, person: { id: x.from === uid ? x.to : x.from, name: nm(x.from === uid ? x.to : x.from) } })).reverse() };
+        if (p.fn === 'deck_give') {
+          if (!mutual(uid, a.p_to)) return { error: { code: '42501', message: 'not a friend' } };
+          if (!o) db.deckOffers.push({ id: a.p_id, from: uid, to: a.p_to, title: a.p_title, cards: a.p_cards.map(c => ({ f: c.f, b: c.b, w: c.w || [] })), status: 'offered' });
+          return { data: null };
+        }
+        if (p.fn === 'deck_unsend') { db.deckOffers = db.deckOffers.filter(x => !(x.id === a.p_id && x.from === uid)); return { data: null }; }
+        if (p.fn === 'deck_answer') {
+          if (!o || o.to !== uid) return { error: { code: 'P0002', message: 'not found' } };
+          if (o.status === 'offered') { o.status = a.p_add ? 'added' : 'declined'; if (!a.p_add) o.cards = []; }
+          return { data: a.p_add ? { title: o.title, cards: o.cards } : null };
+        }
+        if (p.fn === 'upi_mine') return { data: db.upi.get(uid) || null };
+        if (p.fn === 'upi_set') {
+          const v = String(a.p_upi || '').trim().toLowerCase();
+          if (!v) { db.upi.delete(uid); return { data: null }; }
+          if (!/^[a-z0-9][a-z0-9._-]{1,98}@[a-z][a-z0-9]{1,63}$/.test(v)) return { error: { code: '22023', message: 'invalid upi id' } };
+          db.upi.set(uid, v); return { data: v };
+        }
+        const owes = db.splits.some(x => x.payer === a.p_person && x.shares.some(h => h.person === uid && h.status === 'owed'));
+        return { data: owes && !isBlocked(uid, a.p_person) ? db.upi.get(a.p_person) || null : null };
       }
       if (api.notify && p.fn === 'notify_save') { db.notify.set(uid, { chat: p.args.p_chat, preview: p.args.p_preview }); return { data: null }; }
       if (api.ages && p.fn === 'ai_age_get') return { data: db.ages.get(uid) || null };

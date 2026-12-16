@@ -229,8 +229,9 @@ await o.click('.radio-key[data-screen="tasks"]');
 await o.evaluate(async () => { await window.Hustl.addTemplate('Old', ['x']); });
 await o.locator('#taskInput').fill('pay bills friday'); await o.press('#taskInput', 'Enter');
 await until(o, () => window.Hustl.state.tasks.some(t => t.text === 'pay bills'));
-await sync(o); await o.waitForTimeout(300);
+await sync(o);
 const oid = await o.evaluate(() => window.HustlSync.session.user.id);
+for (let t = Date.now(); Date.now() - t < 5000 && ![...db.tasks.values()].some(x => x.user_id === oid && x.text === 'pay bills');) await new Promise(r => setTimeout(r, 50));   // an older database takes a few more round trips
 ok([...db.tasks.values()].some(t => t.user_id === oid && t.text === 'pay bills') && ![...db.task_templates.values()].some(t => t.user_id === oid), 'tasks still sync; templates stay on the phone');
 await o.click('.radio-key[data-screen="settings"]');
 ok(await until(o, () => document.querySelector('#calMsg').textContent.includes('2.25 database update')) && await o.locator('#calMake').isHidden(), 'the calendar link says it needs the update');

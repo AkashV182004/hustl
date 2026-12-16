@@ -1769,6 +1769,11 @@ html:lang(ta) .stat-name, html:lang(te) .stat-name, html:lang(hi) .stat-name { l
 .ai-tools { display: flex; justify-content: flex-end; gap: 4px; margin: 4px 0 -6px; }
 .ai-tools .ai-flag { margin: 0; }
 .study-top { margin-bottom: 10px; }
+.deck-offer { display: flex; flex-direction: column; gap: 4px; padding: 12px 16px; margin: 0 0 10px; border-left: 4px solid var(--accent, #6b4aa0); }
+.deck-offer .row { margin-top: 6px; }
+.deck-offer .btn { width: auto; }
+.study-gave { margin: 20px 0 8px; }
+.study-body .given + .given, #studyBody .given + .given { margin-top: 8px; }
 .study-cards > li + li { margin-top: 0; }
 .study-card { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding: 8px 4px; border: 0; border-bottom: 1px solid var(--border); background: none; color: var(--text); font: inherit; text-align: left; }
 .study-box { flex: none; color: var(--olive); letter-spacing: 1px; font-size: .8rem; }
@@ -1922,3 +1927,67 @@ html:lang(ta) .stat-name, html:lang(te) .stat-name, html:lang(hi) .stat-name { l
 .lock-forgot { margin-top: 6px; }
 .lock-forget { margin-top: 10px; display: grid; gap: 8px; }
 .lock-forget p { margin: 0 0 4px !important; font-size: .9rem; }
+
+/* 2.27: receipt photos on spending */
+.receipt-row { margin: 8px 0 0; }
+.receipt-row .task-photos { align-items: center; }
+.receipt-fill { min-height: 44px; }
+
+/* 2.27: voice mode — a full-screen assistant with a breathing orb */
+.voice-mode { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; color: #f3e9d2;
+  padding: calc(64px + var(--safe-t)) 24px calc(28px + var(--safe-b));
+  background: radial-gradient(120% 80% at 50% 30%, #3a2a5e 0%, #160f24 60%, #08060c 100%); }
+.voice-mode[open] { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
+.voice-mode::backdrop { background: #08060c; }
+.vm-close { position: fixed; top: calc(12px + var(--safe-t)); right: calc(12px + var(--safe-r)); width: 48px; height: 48px;
+  border: 0; border-radius: 50%; background: rgba(255,255,255,.12); color: #fff; display: grid; place-items: center; }
+.vm-close svg, .vm-mic svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.vm-orb { position: relative; width: 168px; height: 168px; margin-bottom: 18px; }
+.vm-orb span { position: absolute; inset: 0; border-radius: 50%; filter: blur(2px);
+  background: radial-gradient(circle at 35% 30%, #ffd9a0, #de7a3f 45%, #7a4ab8 80%); opacity: .9; animation: vm-breathe 3.2s ease-in-out infinite; }
+.vm-orb span:nth-child(2) { inset: 14px; background: radial-gradient(circle at 65% 70%, #8fd3ff, #6b4aa0 60%, transparent 75%); mix-blend-mode: screen; animation-duration: 4.1s; animation-direction: reverse; }
+.vm-orb span:nth-child(3) { inset: 34px; background: radial-gradient(circle, #fff4dc, rgba(255,244,220,0) 70%); animation-duration: 2.4s; }
+.voice-mode[data-mode="listening"] .vm-orb span { animation-name: vm-listen; animation-duration: 1.1s; }
+.voice-mode[data-mode="thinking"] .vm-orb { animation: vm-spin 1.6s linear infinite; }
+.voice-mode[data-mode="speaking"] .vm-orb span { animation-name: vm-talk; animation-duration: .7s; }
+.voice-mode[data-mode="idle"] .vm-orb span { animation-duration: 6s; opacity: .55; }
+@keyframes vm-breathe { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1.04); } }
+@keyframes vm-listen { 0%, 100% { transform: scale(.9); } 50% { transform: scale(1.12); } }
+@keyframes vm-talk { 0%, 100% { transform: scale(.97) rotate(0deg); } 50% { transform: scale(1.08) rotate(8deg); } }
+@keyframes vm-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .vm-orb, .vm-orb span { animation: none !important; } }
+.vm-state { margin: 0; font-size: 1.05rem; color: rgba(243,233,210,.75); min-height: 1.4em; }
+.vm-heard { margin: 0; font-size: 1.15rem; font-style: italic; color: #fff; min-height: 1.4em; max-width: 34ch; }
+.vm-reply { margin: 0; font-size: 1.3rem; line-height: 1.45; max-width: 30ch; max-height: 34dvh; overflow-y: auto; white-space: pre-line; }
+.vm-mic { margin-top: 18px; width: 76px; height: 76px; border: 0; border-radius: 50%; display: grid; place-items: center;
+  background: #f3e9d2; color: #2a1d44; box-shadow: 0 8px 28px rgba(0,0,0,.4); }
+.vm-mic svg { width: 32px; height: 32px; }
+.vm-mic[aria-pressed="true"] { background: #de7a3f; color: #fff; box-shadow: 0 0 0 10px rgba(222,122,63,.25), 0 8px 28px rgba(0,0,0,.4); }
+.vm-mic:disabled { opacity: .5; }
+.voice-mode .btn.ghost { color: #f3e9d2; border-color: rgba(243,233,210,.4); }
+.vm-note { margin: 8px 0 0; font-size: .85rem; color: rgba(243,233,210,.55); max-width: 36ch; }
+
+/* 2.27: Settings → Connected apps, and "Do it" cards for app actions */
+.app-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+.app-item { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--surface-2); }
+.app-top { display: flex; align-items: center; gap: 10px; }
+.app-who { flex: 1; min-width: 0; display: grid; }
+.app-name { font-weight: 600; overflow-wrap: anywhere; }
+.app-host { color: var(--muted); overflow-wrap: anywhere; }
+.app-status { margin: 6px 0 0; font-size: .88rem; color: var(--muted); overflow-wrap: anywhere; }
+.app-status.bad { color: var(--accent); }
+.app-btns { gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.apps-form { margin-top: 8px; }
+.ai-card.app-ask { display: grid; gap: 6px; }
+.ai-card.app-ask .app-args { font-size: .85rem; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow-y: auto; }
+.ai-card.app-ask .row { gap: 6px; justify-content: flex-end; }
+
+/* Split: your UPI ID, and paying with a UPI app */
+.split-upi { padding: 12px 16px; margin-top: 12px; }
+.split-upi summary { display: flex; justify-content: space-between; gap: 10px; cursor: pointer; list-style: none; }
+.split-upi summary::-webkit-details-marker { display: none; }
+.split-upi summary b { font-weight: 600; color: var(--muted, inherit); overflow-wrap: anywhere; text-align: right; }
+.split-upi-form { margin-top: 10px; gap: 8px; }
+.split-upi-form .field { flex: 1; min-width: 0; }
+.split-upi-form .btn { width: auto; flex: none; }
+.btn.upi-pay { width: auto; }

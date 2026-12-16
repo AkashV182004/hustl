@@ -272,6 +272,33 @@ Track what you spend each month, in rupees.
 - After `supabase-update.sql`, redeploy both functions:
   `npx supabase functions deploy push --project-ref <project-ref> --no-verify-jwt --use-api` and the same for `cal`.
 
+## Voice mode, receipts, connected apps, shared study sets, UPI (2.27)
+
+- **Voice mode** (`voicemode.js`): say “Open voice mode” into any microphone in Hustl (or type it in the task or AI box, tap
+  🎙️ Voice mode in the AI tab, or press and hold the icon → Voice). Hustl says “Hi, I am Hustl. What should I do now?”,
+  listens, asks Hustl AI (the same actions as the AI tab), reads the answer aloud and listens again; “stop” or “bye” ends it.
+  It listens only while open. Opened from the home-screen icon it waits for one tap first (phones need one before speaking).
+- **Receipt photos** (`receipts.js`): up to 3 on an expense, kept like task photos (`expenses.photos`, same private bucket).
+  “✨ Fill in from the photo” asks Hustl AI to read the amount, shop and date into the form; sharing a screenshot to Hustl
+  offers “🧾 Add to spending”.
+- **Connected apps (MCP)** (`apps.js`, `supabase/functions/ai/mcp.mjs`): Settings → Connected apps takes another app’s MCP
+  server address (Streamable HTTP) and optional access key. The key is stored with `vault.create_secret` (Supabase Vault)
+  by `mcp_save`; the table has no API access at all, `mcp_list` never returns keys, and only the `ai` function reads them
+  (`mcp_servers_for`, service role). On each Hustl AI message the function connects to the person’s enabled apps (at most
+  5, 40 tools), offers their tools to Gemini, runs tools marked `readOnlyHint` and returns every other call as `pending`
+  for a “Do it” tap (`POST { confirm }`). Once anything has been read from an app, later tool calls in that answer wait for
+  a confirm too, and Hustl deletes are dropped, so text inside an app can’t steer Hustl. Addresses must be https on port
+  443 with a real host name (no IPs, no local names, no private DNS answers); redirects aren’t followed; answers are
+  limited in time and size. OAuth-only servers aren’t supported yet: they need an access key or a link with one in it.
+- **Share a study set** (`deckshare.js`): Study → a set → Share, with one or more friends who follow you back. They get a
+  copy of the questions, answers and wrong answers (never how well you know them) and add it or say no; the giver sees
+  which (`deck_give`, `deck_answer`, `deck_unsend`, `my_deck_offers`; a `deck` friend event sends the notification).
+- **Pay back with UPI** (`split.js`): save your UPI ID in Money → Split (`upi_set`). A friend who owes you on an open
+  split gets “Pay ₹… with UPI”, which asks `upi_to_pay` for your UPI ID (only given while they owe you) and opens their
+  UPI app with `upi://pay?pa=…&pn=…&am=…&cu=INR&tn=…`; they pay there and tap “I’ve paid”. Hustl never moves money.
+- After `supabase-update.sql` (needs Supabase Vault, on by default), redeploy the `ai` and `push` functions:
+  `npx supabase functions deploy ai --project-ref <project-ref> --no-verify-jwt --use-api` (and the same for `push`).
+
 ## Hustl AI (the AI tab)
 An assistant powered by **Google Gemini** (`gemini-3.8-flash`). It sees your tasks and reminders and can add tasks,
 daily tasks and top priorities, tick things off, and set or remove reminders with alarms; every change shows as a card.
@@ -355,6 +382,11 @@ npm test
 - `tests/mobile.mjs`: Hustl on an Android phone and an iPhone: fits the screen, tap sizes, no zoom when typing, install / alarm card, Back button, shortcut.
 - `tests/webpush.mjs`, `tests/pushfn.mjs`, `tests/push.mjs`: push encryption (matches the RFC example), the server function, and real pushes into the service worker with the app closed.
 - `tests/aifn.mjs`, `tests/ai.mjs`: the AI server function (request, actions, limit, errors) and the AI tab on a phone.
+- `tests/voicemode.mjs`: voice mode (fake microphone and voice): the hello, doing things, reading answers, “bye”.
+- `tests/mcpfn.mjs`: connected apps on the server (stand-in app and Gemini): allowed addresses, reads vs. confirms, the
+  prompt-injection guard, apps that are down or misbehave, confirming and Check. `tests/apps27.mjs`: the Settings panel,
+  “Do it” cards and saying yes in voice mode. `tests/share27.mjs`: sharing a study set and paying a split back with UPI, on
+  two phones.
 - `tests/tasks26.mjs`: quick actions, the habit report, countdowns, the Hustl PIN lock (wrong tries, waits, Forgot it?, quiet notifications) and smart typing in Hindi, Tamil and Telugu.
 - `tests/version.mjs`: one version number in every file, so browsers never mix old and new files.
 

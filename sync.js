@@ -27,7 +27,7 @@
   let debounce = null;
   // Set when the database doesn't have the Daily Track additions yet (supabase-update.sql not run):
   // priorities and notes then stay on this device, and everything else keeps syncing.
-  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false, noPlans = false, noDecks = false, noTemplates = false, noCountdowns = false;
+  let noNotesTable = false, noAlarmsTable = false, noMoneyTables = false, noMoney2 = false, noRepeatAlarms = false, noCats = false, noBills = false, noGoals = false, noPlans = false, noDecks = false, noTemplates = false, noCountdowns = false, noReceipts = false;
   // Task columns added in later updates; any the database doesn't have yet are left out (they stay on this device).
   const OPTIONAL_COLS = ['priority', 'daily', 'day', 'weekdays', 'subtasks', 'pos', 'tag', 'photos', 'habit'];
   const missingCols = new Set();
@@ -232,10 +232,16 @@
 
       // 6) Money: expenses and the monthly budget, newer side wins, both ways.
       if (!noMoneyTables) {
-        if (!(await pullChanged('expenses', 'id,amount,category,note,spent_on,deleted,updated_at', uid, H.mergeExpenses))) noMoneyTables = true;
+        // Receipt photos (2.27): without the update the column is missing, and expenses sync without them.
+        const expCols = () => 'id,amount,category,note,spent_on,deleted,updated_at' + (noReceipts ? '' : ',photos');
+        let hasMoney;
+        try { hasMoney = await pullChanged('expenses', expCols(), uid, H.mergeExpenses); }
+        catch (e) { if (noReceipts || !(e && (e.code === '42703' || e.code === 'PGRST204'))) throw e; noReceipts = true; hasMoney = await pullChanged('expenses', expCols(), uid, H.mergeExpenses); }
+        if (!hasMoney) noMoneyTables = true;
         else {
           await pushChanged('expenses', H.state.expenses,
-            e => ({ id: e.id, user_id: uid, amount: e.amount, category: e.category, note: e.note, spent_on: e.spent_on, deleted: !!e.deleted, updated_at: e.updated_at }), H.saveExpenses);
+            e => ({ id: e.id, user_id: uid, amount: e.amount, category: e.category, note: e.note, spent_on: e.spent_on, deleted: !!e.deleted, updated_at: e.updated_at,
+              ...(noReceipts ? {} : { photos: e.photos && e.photos.length ? e.photos : null }) }), H.saveExpenses);
           let { data: bRows, error: bErr } = await sb.from('money_budget').select(noCats ? 'monthly,updated_at' : 'monthly,updated_at,cats');
           if (bErr && !noCats && (bErr.code === '42703' || bErr.code === 'PGRST204')) { noCats = true; ({ data: bRows, error: bErr } = await sb.from('money_budget').select('monthly,updated_at')); }
           if (bErr && !missingTable(bErr)) throw bErr;

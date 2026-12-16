@@ -24,4 +24,19 @@ Deno.serve(req => handle(req, {
     if (error) { console.error('ai_take_message', error.message); return 1; }   // counting failed: don't block the person
     return data ?? null;
   },
+  // Connected apps (2.27): the person's apps with their access keys, read from Supabase Vault by a service-only function.
+  // opts.all: switched-off apps too (Settings → Check). Keys stay here; they are only sent to that app's own address.
+  async apps(userId: string, opts: { all?: boolean } = {}) {
+    const { data, error } = await sb.rpc('mcp_servers_for', { p_user: userId, p_all: !!opts.all });
+    if (error) { if (!/mcp_servers_for/.test(error.message)) console.error('mcp_servers_for', error.message); return []; }
+    return (data ?? []).map((r: { id: string; name: string; url: string; key: string | null }) => ({ id: r.id, name: r.name, url: r.url, key: r.key || '' }));
+  },
+  // The addresses a name points to, to keep away from private networks (null if it can't be looked up here).
+  async resolve(host: string) {
+    try {
+      const a = await Deno.resolveDns(host, 'A').catch(() => [] as string[]);
+      const b = await Deno.resolveDns(host, 'AAAA').catch(() => [] as string[]);
+      return [...a, ...b].length ? [...a, ...b] : null;
+    } catch { return null; }
+  },
 }));

@@ -50,6 +50,18 @@
       ]
     },
     {
+      "name": "Voice mode",
+      "short_name": "Voice",
+      "url": "./?go=voice#tasks",
+      "icons": [
+        {
+          "src": "icons/sc-voice.png",
+          "sizes": "96x96",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
       "name": "Set a reminder",
       "short_name": "Reminder",
       "url": "./?go=reminder#tasks",

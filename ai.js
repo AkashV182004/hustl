@@ -174,11 +174,16 @@
   }
   // History for the model: plain text, with what was actually done written underneath its own answers.
   // A message that had a photo is sent as "[photo] …" (only the newest photo itself goes to the model).
-  const history = () => log.filter(m => !m.error).slice(-20).map(m => ({
-    role: m.role,
-    text: m.role === 'model' && m.cards && m.cards.length ? `${m.text}\n[${m.cards.map(c => c.label).join('; ')}]`
-      : m.photo ? `[photo] ${m.text || ''}`.trim() : m.text,
-  }));
+  // Connected-app actions waiting for a confirm (or answered) are written underneath too.
+  const APP_SAID = { ask: 'waiting for them to confirm', running: 'running', done: 'done', failed: 'didn’t work', cancelled: 'they cancelled it' };
+  const history = (list = log) => list.filter(m => !m.error).slice(-20).map(m => {
+    const notes = [...(m.role === 'model' && m.cards ? m.cards.map(c => c.label) : []),
+      ...(m.role === 'model' && m.pending ? m.pending.map(p => `${p.title} in ${p.app_name}: ${APP_SAID[p.status] || p.status}`) : [])];
+    return { role: m.role, text: notes.length ? `${m.text}\n[${notes.join('; ')}]` : m.photo ? `[photo] ${m.text || ''}`.trim() : m.text };
+  });
+  // What came back for the connected apps: only the expected shape.
+  const cleanPending = list => (Array.isArray(list) ? list : []).slice(0, 5).filter(p => p && typeof p.app === 'string' && typeof p.tool === 'string' && p.args && typeof p.args === 'object' && !Array.isArray(p.args))
+    .map(p => ({ app: p.app.slice(0, 64), tool: p.tool.slice(0, 64), title: String(p.title || p.tool).slice(0, 80), app_name: String(p.app_name || 'an app').slice(0, 40), args: p.args, status: 'ask' }));
 
   /* ---------------- Carrying out what it asked for ---------------- */
   const fmtWhen = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
@@ -410,14 +415,52 @@
     await openLens({ bill: true });
   }
 
+  // For the Money form (receipts.js): read a payment screenshot or a bill and say what it shows, without adding anything;
+  // the person checks it and saves. One question to Hustl AI, outside the chats. → { amount, category, note, day } or { error }
+  const READ_TEXT = 'Read this payment screenshot or bill. Record what I paid as one expense: the final total, with the shop or person paid as the note, and its date if it shows one. Add nothing else.';
+  async function readBill(file) {
+    if (!session) return { error: 'Sign in to fill this in with Hustl AI.', signIn: true };
+    if (!navigator.onLine) return { error: 'Reading a photo needs an internet connection.' };
+    if (age === 'ask' || age === 'unknown') await checkAge();
+    if (age === 'ask') return { error: 'Open the AI tab once to turn on Hustl AI, then try again.', openAi: true };
+    if (age === 'minor') return { error: 'Hustl AI is for people 18 and over.' };
+    let pic;
+    try { const src = await readImage(file); pic = makePhoto(src); if (src.close) src.close(); } catch { return { error: 'Couldn’t read that photo.' }; }
+    try {
+      const res = await fetch(cfg.SUPABASE_URL + '/functions/v1/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token },
+        body: JSON.stringify({ messages: [{ role: 'user', text: READ_TEXT }], context: { now: localISO(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '', tasks: [], reminders: [], money: null, money_shared: false },
+          image: { mime: 'image/jpeg', data: pic.data } }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { error: data.message || 'Hustl AI had a problem. Please try again.' };
+      if (typeof data.remaining === 'number') els.left.textContent = data.remaining <= 50 ? `${data.remaining} left today` : '';
+      const a = (Array.isArray(data.actions) ? data.actions : []).find(x => x && x.name === 'add_expense' && x.args);
+      const amount = a && Number(a.args.amount);
+      if (!a || !isFinite(amount) || amount <= 0) return { error: 'Couldn’t find an amount in that photo. Type it in.' };
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(String(a.args.day || '')) && a.args.day <= H.dayKey() ? a.args.day : null;
+      return { amount: Math.round(amount * 100) / 100, category: String(a.args.category || 'other'), note: String(a.args.note || '').trim().slice(0, 200), day };
+    } catch { return { error: 'Couldn’t reach Hustl AI. Check your connection and try again.' }; }
+  }
+
   /* ---------------- Talking to it ---------------- */
-  async function send(textIn) {
+  // Whether Hustl AI can answer now: 'ok', or why not (voicemode.js says so out loud).
+  function ready() { return !session ? 'signin' : age === 'ask' ? 'age' : age === 'minor' ? 'minor' : !navigator.onLine ? 'offline' : 'ok'; }
+  // opts.chat: answer in that chat (voice mode uses the main one); opts.voice: voice mode reads the answer itself.
+  // → the answer ({ text, cards, error }), or { problem, text } when it can't be asked, or null.
+  async function send(textIn, opts = {}) {
     const text = String(textIn ?? els.text.value).trim().slice(0, 2000);
     const pic = textIn == null ? photo : null;   // suggestion chips never carry the waiting photo
-    if ((!text && !pic) || busy) return;
-    if (!session) return render();
-    if (age === 'ask' || age === 'minor') return render();
-    if (!navigator.onLine) return H.toast('Hustl AI needs an internet connection.');
+    if (textIn == null && !pic && window.HustlVoiceMode && window.HustlVoiceMode.wants(text)) { els.text.value = ''; grow(); window.HustlVoiceMode.open(); return null; }
+    if (busy && opts.voice) return { error: true, text: 'Hold on, I’m still answering the last one.' };
+    if ((!text && !pic) || busy) return null;
+    const why = ready();
+    if (why !== 'ok' && opts.voice) return { problem: why, error: true, text: { signin: 'Sign in first, and then I can do things for you.', age: 'Open the AI tab once to turn me on.', minor: 'Hustl AI is for people 18 and over.', offline: 'I need an internet connection to help.' }[why] };
+    if (!session) { render(); return null; }
+    if (age === 'ask' || age === 'minor') { render(); return null; }
+    if (!navigator.onLine) { H.toast('Hustl AI needs an internet connection.'); return null; }
+    if (opts.chat && opts.chat !== current && chats.some(c => c.id === opts.chat)) await pickChat(opts.chat);
     if (textIn == null) { els.text.value = ''; grow(); }
     if (pic) { photo = null; showAttach(); }
     const mine = current;   // the answer goes to this chat, even if another one is opened meanwhile
@@ -437,7 +480,8 @@
         const cards = [];
         for (const a of Array.isArray(data.actions) ? data.actions.slice(0, 10) : []) cards.push(await act(a));
         if (cards.some(c => c.ok)) H.render();
-        reply = { role: 'model', text: String(data.text || '').trim() || (cards.length ? 'Done.' : '…'), cards };
+        const pending = cleanPending(data.pending);
+        reply = { role: 'model', text: String(data.text || '').trim() || (cards.length ? 'Done.' : '…'), cards, ...(pending.length ? { pending } : {}) };
         if (typeof data.remaining === 'number') els.left.textContent = data.remaining <= 50 ? `${data.remaining} left today` : '';
       }
     } catch {
@@ -448,8 +492,50 @@
     if (chats.some(c => c.id === mine)) { if (!logs.has(mine)) logs.set(mine, []); logs.get(mine).push(reply); await save(mine); }
     waiting = null;
     render({ scroll: mine === current });
-    if (!reply.error && mine === current && window.HustlSpeak && window.HustlSpeak.auto && !$('#screen-ai').hidden && !document.hidden) window.HustlSpeak.say(reply.text, reply.at);
+    if (!opts.voice && !reply.error && mine === current && window.HustlSpeak && window.HustlSpeak.auto && !$('#screen-ai').hidden && !document.hidden) window.HustlSpeak.say(reply.text, reply.at);
+    return reply;
   }
+
+  /* ---------------- Connected apps: "Do it" / "Cancel" ---------------- */
+  const chatOf = m => { for (const [id, l] of logs) if (l.includes(m)) return id; return null; };
+  // Runs one waiting app action (the person tapped Do it, or said yes in voice mode). → the reply, or null
+  async function confirmApp(m, i) {
+    const p = m && m.pending && m.pending[i], where = chatOf(m);
+    if (!p || p.status !== 'ask' || busy || !where) return null;
+    if (!session) { render(); return null; }
+    if (!navigator.onLine) { H.toast('Hustl AI needs an internet connection.'); return null; }
+    p.status = 'running'; busy = true; waiting = where; render();
+    let reply;
+    try {
+      const res = await fetch(cfg.SUPABASE_URL + '/functions/v1/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token },
+        body: JSON.stringify({ confirm: { app: p.app, tool: p.tool, args: p.args }, messages: history(logs.get(where)), context: context() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { p.status = 'ask'; reply = { role: 'model', error: true, text: data.message || 'Hustl AI had a problem. Please try again.' }; }
+      else { p.status = data.done ? 'done' : 'failed'; reply = { role: 'model', text: String(data.text || '').trim() || (data.done ? 'Done ✓' : 'That didn’t work.') }; }
+      if (typeof data.remaining === 'number') els.left.textContent = data.remaining <= 50 ? `${data.remaining} left today` : '';
+    } catch {
+      p.status = 'ask';
+      reply = { role: 'model', error: true, text: 'Couldn’t reach Hustl AI. Check your connection and try again.' };
+    }
+    reply.at = new Date().toISOString();
+    busy = false; waiting = null;
+    logs.get(where).push(reply);
+    await save(where);
+    render({ scroll: where === current });
+    return reply;
+  }
+  async function cancelApp(m, i) {
+    const p = m && m.pending && m.pending[i], where = chatOf(m);
+    if (!p || p.status !== 'ask') return;
+    p.status = 'cancelled';
+    if (where) await save(where);
+    render();
+  }
+  // "to: Asha · text: Running late" — what the app will get, as plain text.
+  const argsText = a => Object.entries(a).slice(0, 8).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`.slice(0, 160)).join('\n');
 
   /* ---------------- Drawing ---------------- */
   // Light formatting without HTML: **bold** and "- " / "* " bullets. Everything is set as text.
@@ -525,6 +611,29 @@
       }
       li.appendChild(card);
     }
+    (m.pending || []).forEach((p, i) => {
+      const card = document.createElement('div');
+      card.className = 'ai-card app-ask';
+      const what = document.createElement('b');
+      what.textContent = `🔗 ${p.title} — ${p.app_name}`;
+      const args = document.createElement('div');
+      args.className = 'app-args'; args.textContent = argsText(p.args);
+      card.append(what, args);
+      if (p.status === 'ask') {
+        const row = document.createElement('div'); row.className = 'row';
+        const no = document.createElement('button'); no.type = 'button'; no.className = 'btn ghost small'; no.textContent = 'Cancel';
+        no.addEventListener('click', () => cancelApp(m, i));
+        const yes = document.createElement('button'); yes.type = 'button'; yes.className = 'btn small'; yes.textContent = 'Do it'; yes.disabled = busy;
+        yes.addEventListener('click', () => confirmApp(m, i));
+        row.append(no, yes);
+        card.appendChild(row);
+      } else {
+        const st = document.createElement('small');
+        st.textContent = { running: 'Working on it…', done: '✓ Done', failed: '⚠ Didn’t work', cancelled: 'Cancelled' }[p.status] || '';
+        card.appendChild(st);
+      }
+      li.appendChild(card);
+    });
     return li;
   }
   let flagged = null;   // the answer being reported
@@ -695,6 +804,6 @@
   }
 
   addEventListener('hustl:speak', () => { if (H && !$('#screen-ai').hidden) render(); });
-  window.HustlAI = { studyPhoto, send, usePhoto, openLens, scanBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
+  window.HustlAI = { studyPhoto, send, ready, confirmApp, cancelApp, usePhoto, openLens, scanBill, readBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
   init();
 })();

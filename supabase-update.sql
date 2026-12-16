@@ -2957,3 +2957,260 @@ revoke all on function public.claim_countdown_alerts() from public, anon, authen
 grant execute on function public.claim_countdown_alerts() to service_role;
 
 notify pgrst, 'reload schema';
+
+-- =====================================================================
+-- Hustl update 2.27 (receipt photos, connected apps, shared study sets, UPI IDs). Safe to run more than once.
+-- =====================================================================
+-- RECEIPTS — up to three photo ids on an expense; the files live in the private "task-photos" bucket at {me}/{expense}/{photo}.jpg.
+alter table public.expenses add column if not exists photos jsonb;
+alter table public.expenses drop constraint if exists expenses_photos_check;
+alter table public.expenses add constraint expenses_photos_check check (photos is null or (jsonb_typeof(photos) = 'array'
+  and jsonb_array_length(photos) <= 3 and char_length(photos::text) <= 60));
+-- A photo is kept while a task or an expense uses it.
+create or replace function public.my_orphan_task_photos()
+returns setof text language sql stable security definer set search_path = '' as $$
+  select o.name from storage.objects o
+  where o.bucket_id = 'task-photos' and (storage.foldername(o.name))[1] = auth.uid()::text
+    and o.created_at < now() - interval '1 hour'
+    and not exists (select 1 from public.tasks t
+      where t.user_id = auth.uid() and t.id::text = (storage.foldername(o.name))[2]
+        and coalesce(t.photos, '[]'::jsonb) ? split_part(split_part(o.name, '/', 3), '.', 1)
+        and (not t.deleted or t.server_updated_at > now() - interval '1 day'))
+    and not exists (select 1 from public.expenses e
+      where e.user_id = auth.uid() and e.id::text = (storage.foldername(o.name))[2]
+        and coalesce(e.photos, '[]'::jsonb) ? split_part(split_part(o.name, '/', 3), '.', 1)
+        and (not e.deleted or e.server_updated_at > now() - interval '1 day'))
+  order by o.created_at limit 500;
+$$;
+revoke all on function public.my_orphan_task_photos() from public, anon;
+grant execute on function public.my_orphan_task_photos() to authenticated;
+
+-- CONNECTED APPS (2.27) — other apps with an MCP server that Hustl AI may use for you (supabase/functions/ai/mcp.mjs).
+-- At most 5 each. The access key is kept encrypted in Supabase Vault; nobody can read it back through the API, not even
+-- its owner: only the "ai" server function (service role) gets it, to send it to that app's own address.
+create table if not exists public.mcp_servers (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null references auth.users (id) on delete cascade,
+  name        text not null check (char_length(btrim(name)) between 1 and 40),
+  url         text not null check (char_length(url) <= 300 and url ~ '^https://[A-Za-z0-9.-]+\.[A-Za-z0-9-]+(:443)?(/[^[:space:]]*)?$'),
+  secret_id   uuid,              -- the key in vault.secrets (null: no key)
+  enabled     boolean not null default true,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists mcp_servers_user on public.mcp_servers (user_id);
+alter table public.mcp_servers enable row level security;   -- no policies: only through the functions below
+revoke all on public.mcp_servers from public, anon, authenticated;
+
+-- Your connected apps, without the keys.
+create or replace function public.mcp_list()
+returns table (id uuid, name text, url text, enabled boolean, has_key boolean, created_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select s.id, s.name, s.url, s.enabled, s.secret_id is not null, s.created_at
+  from public.mcp_servers s where s.user_id = auth.uid() order by s.created_at;
+$$;
+
+-- Add (p_id null) or change one. p_key: null = keep the saved key, '' = no key, text = a new key.
+-- A new address needs the key again (or ''), so a key is never sent somewhere other than where it was given for.
+create or replace function public.mcp_save(p_id uuid, p_name text, p_url text, p_key text default null, p_enabled boolean default true)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); v_row public.mcp_servers; v_id uuid; v_secret uuid;
+begin
+  if me is null then raise exception 'sign in first' using errcode = '42501'; end if;
+  p_name := btrim(coalesce(p_name, '')); p_url := btrim(coalesce(p_url, ''));
+  if p_key is not null and char_length(p_key) > 4000 then raise exception 'key too long' using errcode = '22023'; end if;
+  if p_id is null then
+    perform pg_advisory_xact_lock(hashtext('mcp_save'), hashtext(me::text));
+    if (select count(*) from public.mcp_servers where user_id = me) >= 5 then raise exception 'at most 5 connected apps' using errcode = '22023'; end if;
+    insert into public.mcp_servers (user_id, name, url, enabled) values (me, p_name, p_url, coalesce(p_enabled, true)) returning id into v_id;
+  else
+    select * into v_row from public.mcp_servers where id = p_id and user_id = me for update;
+    if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+    if v_row.url is distinct from p_url and p_key is null and v_row.secret_id is not null then
+      raise exception 'enter the key again for the new address' using errcode = '22023';
+    end if;
+    update public.mcp_servers set name = p_name, url = p_url, enabled = coalesce(p_enabled, v_row.enabled), updated_at = now() where id = p_id;
+    v_id := p_id; v_secret := v_row.secret_id;
+  end if;
+  if p_key is not null then
+    if v_secret is not null then delete from vault.secrets where id = v_secret; v_secret := null; end if;
+    if p_key <> '' then v_secret := vault.create_secret(p_key, null, 'Hustl connected app key'); end if;
+    update public.mcp_servers set secret_id = v_secret where id = v_id;
+  end if;
+  return v_id;
+end $$;
+
+create or replace function public.mcp_delete(p_id uuid)
+returns void language sql security definer set search_path = '' as $$
+  delete from public.mcp_servers where id = p_id and user_id = auth.uid();
+$$;
+
+-- A removed app (or a deleted account) takes its key with it.
+create or replace function public.mcp_forget_key()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if old.secret_id is not null then delete from vault.secrets where id = old.secret_id; end if;
+  return old;
+end $$;
+drop trigger if exists mcp_servers_forget_key on public.mcp_servers;
+create trigger mcp_servers_forget_key after delete on public.mcp_servers for each row execute function public.mcp_forget_key();
+revoke all on function public.mcp_forget_key() from public, anon, authenticated;
+
+-- For the "ai" server function only: the apps with their keys.
+create or replace function public.mcp_servers_for(p_user uuid, p_all boolean default false)
+returns table (id uuid, name text, url text, key text)
+language sql stable security definer set search_path = '' as $$
+  select s.id, s.name, s.url, d.decrypted_secret
+  from public.mcp_servers s left join vault.decrypted_secrets d on d.id = s.secret_id
+  where s.user_id = p_user and (s.enabled or p_all) order by s.created_at limit 5;
+$$;
+
+revoke all on function public.mcp_list() from public, anon;
+revoke all on function public.mcp_save(uuid, text, text, text, boolean) from public, anon;
+revoke all on function public.mcp_delete(uuid) from public, anon;
+grant execute on function public.mcp_list() to authenticated;
+grant execute on function public.mcp_save(uuid, text, text, text, boolean) to authenticated;
+grant execute on function public.mcp_delete(uuid) to authenticated;
+revoke all on function public.mcp_servers_for(uuid, boolean) from public, anon, authenticated;
+grant execute on function public.mcp_servers_for(uuid, boolean) to service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---------------------------------------------------------------------
+-- SHARED STUDY SETS (2.27) — a copy of a study set for a friend (none of your progress goes with it); they add it to
+-- their sets or say no. Only the functions touch this table.
+-- ---------------------------------------------------------------------
+create table if not exists public.deck_offers (
+  id         uuid primary key,                                              -- also the id of their set once it's added
+  from_id    uuid not null references public.profiles (id) on delete cascade,
+  to_id      uuid not null references public.profiles (id) on delete cascade,
+  title      text not null check (char_length(title) between 1 and 80),
+  cards      jsonb not null default '[]'::jsonb
+    check (case when jsonb_typeof(cards) = 'array' then jsonb_array_length(cards) <= 200 and char_length(cards::text) <= 200000 else false end),
+  status     text not null default 'offered' check (status in ('offered', 'added', 'declined')),
+  created_at timestamptz not null default now(),
+  changed_at timestamptz not null default now(),
+  check (from_id <> to_id)
+);
+create index if not exists deck_offers_from_idx on public.deck_offers (from_id, created_at);
+create index if not exists deck_offers_to_idx on public.deck_offers (to_id, created_at);
+alter table public.deck_offers enable row level security;
+revoke all on public.deck_offers from public, anon, authenticated;
+alter table public.friend_events drop constraint if exists friend_events_kind_check;
+alter table public.friend_events add constraint friend_events_kind_check check (kind in ('task', 'task_accepted', 'task_declined', 'task_done', 'challenge', 'deck'));
+
+-- p_cards: [{ f, b, w: [wrong answers] }]; anything else in a card (how well you know it) is left out.
+create or replace function public.deck_give(p_id uuid, p_to uuid, p_title text, p_cards jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); t text := left(btrim(regexp_replace(coalesce(p_title, ''), '\s+', ' ', 'g')), 80); c jsonb;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  perform pg_advisory_xact_lock(hashtext('hustl-deck:' || me::text));
+  if exists (select 1 from public.deck_offers where id = p_id) then
+    if exists (select 1 from public.deck_offers where id = p_id and from_id = me) then return; end if;
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if p_to is null or p_to = me or not public.is_mutual(me, p_to) then raise exception 'not a friend' using errcode = '42501'; end if;
+  if jsonb_typeof(p_cards) is distinct from 'array' or jsonb_array_length(p_cards) > 200 then raise exception 'invalid set' using errcode = '22023'; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('f', left(btrim(e ->> 'f'), 300), 'b', left(btrim(e ->> 'b'), 300),
+      'w', coalesce((select jsonb_agg(left(btrim(x), 150)) from (select x from jsonb_array_elements_text(case when jsonb_typeof(e -> 'w') = 'array' then e -> 'w' else '[]'::jsonb end) x where btrim(x) <> '' limit 3) w), '[]'::jsonb)) order by n), '[]'::jsonb)
+    into c from jsonb_array_elements(p_cards) with ordinality as a (e, n)
+    where jsonb_typeof(e) = 'object' and btrim(coalesce(e ->> 'f', '')) <> '' and btrim(coalesce(e ->> 'b', '')) <> '';
+  if t = '' or jsonb_array_length(c) = 0 then raise exception 'invalid set' using errcode = '22023'; end if;
+  if (select count(*) from public.deck_offers where from_id = me and created_at > now() - interval '1 day') >= 30
+     or (select count(*) from public.deck_offers where from_id = me and to_id = p_to and status = 'offered') >= 10 then raise exception 'too many' using errcode = 'P0001'; end if;
+  insert into public.deck_offers (id, from_id, to_id, title, cards) values (p_id, me, p_to, t, c);
+  insert into public.friend_events (user_id, from_id, kind, text) values (p_to, me, 'deck', t);
+end $$;
+-- The friend: add it (its cards come back, to be added on the phone) or say no (the cards are thrown away).
+create or replace function public.deck_answer(p_id uuid, p_add boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); o public.deck_offers; want text := case when p_add then 'added' else 'declined' end;
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  select * into o from public.deck_offers where id = p_id and to_id = me for update;
+  if o.id is null or p_add is null or (o.status = 'offered' and public.is_blocked(me, o.from_id)) then raise exception 'not found' using errcode = 'P0002'; end if;
+  if o.status = 'offered' then
+    update public.deck_offers set status = want, changed_at = now(), cards = case when p_add then cards else '[]'::jsonb end where id = p_id;
+  elsif o.status <> want then raise exception 'not allowed' using errcode = '42501';
+  end if;
+  return case when p_add then jsonb_build_object('title', o.title, 'cards', o.cards) end;
+end $$;
+-- The giver takes it back, or clears it from their list (a set that was added stays with the friend).
+create or replace function public.deck_unsend(p_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  delete from public.deck_offers where id = p_id and from_id = auth.uid();
+end $$;
+-- Sets I gave and sets given to me (the last 60 days); the cards only of the ones waiting for my answer.
+create or replace function public.my_deck_offers()
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', o.id, 'title', o.title, 'n', jsonb_array_length(o.cards), 'status', o.status, 'mine', o.from_id = auth.uid(), 'at', o.created_at,
+      'cards', case when o.to_id = auth.uid() and o.status = 'offered' then o.cards end,
+      'person', jsonb_build_object('id', p.id, 'name', p.display_name)) order by o.created_at desc), '[]'::jsonb)
+  from (select * from public.deck_offers x where (x.from_id = auth.uid() or x.to_id = auth.uid()) and x.created_at > now() - interval '60 days' order by x.created_at desc limit 100) o
+  join public.profiles p on p.id = case when o.from_id = auth.uid() then o.to_id else o.from_id end
+  where not public.is_blocked(auth.uid(), p.id);
+$$;
+-- Blocking someone: sets between you that nobody has answered are gone.
+create or replace function public.decks_after_block()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  update public.deck_offers o set status = 'declined', cards = '[]'::jsonb, changed_at = now()
+  where o.status = 'offered' and ((o.from_id = new.blocker_id and o.to_id = new.blocked_id) or (o.from_id = new.blocked_id and o.to_id = new.blocker_id));
+  return new;
+end $$;
+revoke all on function public.decks_after_block() from public, anon, authenticated;
+drop trigger if exists blocks_drop_decks on public.blocks;
+create trigger blocks_drop_decks after insert on public.blocks for each row execute function public.decks_after_block();
+revoke all on function public.deck_give(uuid, uuid, text, jsonb) from public, anon;
+revoke all on function public.deck_answer(uuid, boolean) from public, anon;
+revoke all on function public.deck_unsend(uuid) from public, anon;
+revoke all on function public.my_deck_offers() from public, anon;
+grant execute on function public.deck_give(uuid, uuid, text, jsonb) to authenticated;
+grant execute on function public.deck_answer(uuid, boolean) to authenticated;
+grant execute on function public.deck_unsend(uuid) to authenticated;
+grant execute on function public.my_deck_offers() to authenticated;
+
+-- ---------------------------------------------------------------------
+-- UPI IDs (2.27) — yours, so friends who owe you on a split can pay you back from their UPI app. Nobody else sees it:
+-- a friend gets it only while they owe you on an open split. Hustl never moves money; the UPI app does.
+-- ---------------------------------------------------------------------
+create table if not exists public.payment_ids (
+  user_id    uuid primary key references public.profiles (id) on delete cascade,
+  upi        text not null check (char_length(upi) <= 100 and upi ~ '^[a-z0-9][a-z0-9._-]{1,98}@[a-z][a-z0-9]{1,63}$'),
+  updated_at timestamptz not null default now()
+);
+alter table public.payment_ids enable row level security;
+revoke all on public.payment_ids from public, anon, authenticated;
+-- p_upi: 'name@bank'; null or '' removes it.
+create or replace function public.upi_set(p_upi text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid(); v text := lower(btrim(coalesce(p_upi, '')));
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  if v = '' then delete from public.payment_ids where user_id = me; return null; end if;
+  if char_length(v) > 100 or v !~ '^[a-z0-9][a-z0-9._-]{1,98}@[a-z][a-z0-9]{1,63}$' then raise exception 'invalid upi id' using errcode = '22023'; end if;
+  insert into public.payment_ids (user_id, upi) values (me, v) on conflict (user_id) do update set upi = excluded.upi, updated_at = now();
+  return v;
+end $$;
+create or replace function public.upi_mine()
+returns text language sql stable security definer set search_path = '' as $$
+  select upi from public.payment_ids where user_id = auth.uid();
+$$;
+-- The UPI ID of someone I owe money to on an open split (nothing otherwise).
+create or replace function public.upi_to_pay(p_person uuid)
+returns text language sql stable security definer set search_path = '' as $$
+  select i.upi from public.payment_ids i
+  where i.user_id = p_person and p_person <> auth.uid() and not public.is_blocked(auth.uid(), p_person)
+    and exists (select 1 from public.split_shares h join public.splits s on s.id = h.split_id where s.payer_id = p_person and h.person_id = auth.uid() and h.status = 'owed');
+$$;
+revoke all on function public.upi_set(text) from public, anon;
+revoke all on function public.upi_mine() from public, anon;
+revoke all on function public.upi_to_pay(uuid) from public, anon;
+grant execute on function public.upi_set(text) to authenticated;
+grant execute on function public.upi_mine() to authenticated;
+grant execute on function public.upi_to_pay(uuid) to authenticated;
+
+notify pgrst, 'reload schema';

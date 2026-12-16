@@ -57,6 +57,8 @@
     if (now !== s) return;
     now = null; show();
     if (quiet) return;
+    // "Open voice mode" said into any microphone: voice mode opens, and the box is left as it was.
+    if (s.heard && window.HustlVoiceMode && window.HustlVoiceMode.wants(s.heard)) { s.box.value = s.before; s.box.dispatchEvent(new Event('input', { bubbles: true })); window.HustlVoiceMode.open(); return; }
     if (s.err && problem(s.err)) H.toast(problem(s.err), { duration: 7000 });
     else if (!s.heard && s.err !== 'aborted') H.toast('Didn’t catch that. Tap the microphone and try again.');
     else if (s.heard) H.toast('Got it. Check it, then send.', { duration: 2500 });
@@ -106,6 +108,6 @@
     document.addEventListener('visibilitychange', () => { if (document.hidden) stop(true); });
     document.addEventListener('keydown', e => { if (e.key === 'Escape') stop(true); });
   }
-  window.HustlVoice = { stop, get listening() { return !!now; } };
+  window.HustlVoice = { stop, get listening() { return !!now; }, get lang() { return lang; } };
   init();
 })();

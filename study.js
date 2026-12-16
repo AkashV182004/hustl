@@ -48,6 +48,16 @@
     if (again.length) { const r = button(`🔁 Review today (${again.length})`, '', startReview); r.id = 'studyReview'; row.append(r); }
     row.append(button('📷 From a photo', again.length ? 'ghost' : '', fromPhoto), button('＋ New set', 'ghost', () => openDeck(null)));
     out.push(row);
+    const DS = window.HustlDeckShare;
+    for (const o of DS ? DS.waiting() : []) {
+      const box = el('div', 'panel deck-offer'), r = el('div', 'row');
+      box.dataset.offer = o.id;
+      box.append(el('b', '', `📚 ${o.title}`), el('small', 'muted', `${o.person.name} shared it with you · ${plural(o.cards.length, 'card')}`));
+      const add = button('Add to my sets', 'small', async () => { const id = await DS.answer(o, true); if (id) { deckId = id; view = 'deck'; } draw(); }, `Add ${o.title} to my sets`);
+      const no = button('No thanks', 'ghost small', async () => { await DS.answer(o, false); draw(); }, `No thanks: ${o.title}`);
+      add.disabled = no.disabled = DS.busy || !navigator.onLine;
+      r.append(add, no); box.append(r); out.push(box);
+    }
     if (!list.length) out.push(el('p', 'note', 'Take a photo of your notes and Hustl AI makes flashcards and a quiz from it. Or make a set yourself.'));
     const ul = el('ul', 'plain-list');
     for (const d of list) {
@@ -59,6 +69,19 @@
       li.append(b); ul.append(li);
     }
     out.push(ul);
+    const gave = DS ? DS.mine() : [];
+    if (gave.length) {
+      out.push(el('h4', 'study-gave', 'Sets you shared'));
+      const ul2 = el('ul', 'plain-list');
+      for (const o of gave) {
+        const li = el('li', 'panel given'), tx = el('span', 'list-tx'), says = { offered: 'waiting for an answer', added: 'added it ✓', declined: 'said no' }[o.status];
+        tx.append(el('b', '', o.title), el('small', 'muted', `${o.person.name} · ${says}`));
+        const b = button(o.status === 'offered' ? 'Take back' : 'Clear', 'ghost small', async () => { await DS.unsend(o); draw(); }, `${o.status === 'offered' ? 'Take back' : 'Clear'}: ${o.title}, ${o.person.name}`);
+        b.disabled = DS.busy || !navigator.onLine;
+        li.append(tx, b); ul2.append(li);
+      }
+      out.push(ul2);
+    }
     els.body.replaceChildren(...out);
   }
   function drawDeck(d) {
@@ -77,7 +100,9 @@
       li.append(b); ul.append(li);
     }
     const row2 = el('div', 'row');
-    row2.append(button('＋ Add a card', 'ghost small', () => openCard(null)), button('Change name', 'ghost small', () => openDeck(d)), button('Delete set', 'ghost small', remove));
+    const share = button('Share', 'ghost small', () => window.HustlDeckShare && window.HustlDeckShare.open(deck()), 'Share this set with friends');
+    share.id = 'studyShare'; share.disabled = !d.cards.length;
+    row2.append(button('＋ Add a card', 'ghost small', () => openCard(null)), share, button('Change name', 'ghost small', () => openDeck(d)), button('Delete set', 'ghost small', remove));
     out.push(ul, row2);
     els.body.replaceChildren(...out);
   }
@@ -214,6 +239,7 @@
     deckId = id; view = id && deck() ? 'deck' : 'list'; run = null;
     if (!els.dlg.open) els.dlg.showModal();
     draw(); els.body.scrollTop = 0;
+    if (window.HustlDeckShare) window.HustlDeckShare.refresh();
   }
   async function init() {
     H = window.Hustl;
@@ -228,8 +254,11 @@
     els.cCancel.addEventListener('click', () => els.cDlg.close());
     els.cDel.addEventListener('click', delCard);
     H.on(type => { if (type === 'decks-merged' && (view === 'list' || view === 'deck')) draw(); if (type === 'decks' || type === 'decks-merged') badge(); });
+    addEventListener('hustl:deck-offers', () => { if (view === 'list') draw(); });
+    H.on((type, d) => { if (type === 'open' && d && d.type === 'study') open(); });
     badge();
-    setTimeout(nudge, 4000);
+    if (H.takeOpen('study')) open();
+    else setTimeout(nudge, 4000);
   }
   // How many cards are due, on the Study button; and once a day, a nudge when cards you've studied before are due.
   function badge() {

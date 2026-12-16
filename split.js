@@ -1,14 +1,16 @@
 /* Split a bill with friends (Money → Split): who owes whom, from what one person paid for others. It only keeps records;
-   no money moves. Splits live on the server (split_* in supabase.sql): the payer sees every share, a friend only their own.
+   no money moves (“Pay with UPI” opens the person's own UPI app, which does). Your UPI ID is shown only to friends who owe
+   you on an open split (upi_* in supabase.sql). Splits live on the server (split_* in supabase.sql): the payer sees every share, a friend only their own.
    The last list seen is kept on this device, so it can be read offline; changes need a connection. */
 (() => {
   'use strict';
   const $ = s => document.querySelector(s);
   let H = null, S = null, M = null, uid = null, splits = [], state = 'none', loading = null, busy = false, rerun = false;
-  let draft = null;   // the bill being split: { id, how, people: [{ person?, name, amount }] }
+  let draft = null, myUpi, upiOn = true;   // myUpi: undefined = not known yet, null = none   // the bill being split: { id, how, people: [{ person?, name, amount }] }
   const openPeople = new Set();
   const els = { out: $('#splitOut'), in: $('#splitIn'), signIn: $('#splitSignIn'), owed: $('#splitOwed'), owe: $('#splitOwe'), add: $('#splitNew'), people: $('#splitPeople'), empty: $('#splitEmpty'), note: $('#splitNote'), count: $('#splitCount'),
     dlg: $('#splitDlg'), form: $('#splitForm'), amount: $('#splitAmount'), what: $('#splitWhat'), cat: $('#splitCat'), date: $('#splitDate'), friends: $('#splitFriends'), name: $('#splitName'), addName: $('#splitAddName'),
+    upi: $('#splitUpi'), upiNow: $('#splitUpiNow'), upiForm: $('#splitUpiForm'), upiIn: $('#splitUpiIn'), upiMsg: $('#splitUpiMsg'),
     how: document.querySelectorAll('[data-split-how]'), shares: $('#splitShares'), mine: $('#splitMine'), expense: $('#splitExpense'), msg: $('#splitMsg'), save: $('#splitSave'), cancel: $('#splitCancel') };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };   // text, never HTML
   const paise = v => Math.round(Number(v) * 100);
@@ -35,7 +37,7 @@
           const { data, error } = await S.client.rpc('my_splits');
           if (who !== uid) continue;
           if (error) state = error.code === 'PGRST202' || /could not find|unknown function/i.test(error.message || '') ? 'missing' : 'failed';
-          else { splits = clean(data); state = 'ok'; await learnMoney(); await H.store.set('splits:' + who, splits); }
+          else { splits = clean(data); state = 'ok'; await learnMoney(); await H.store.set('splits:' + who, splits); if (myUpi === undefined && upiOn) await loadUpi(who); }
         } catch { state = 'failed'; }
       } while (rerun);
     })().finally(() => { loading = null; render(); }));
@@ -70,6 +72,8 @@
     els.empty.hidden = all.length > 0;
     els.note.textContent = !on ? '' : !navigator.onLine ? 'You’re offline: this is the last list seen. Changes need a connection.' : state === 'failed' ? 'Couldn’t reach the server. Trying again soon.' : state === 'missing' ? 'Splitting isn’t set up on the server yet.' : '';
     els.people.replaceChildren(...all.map(personEl));
+    els.upi.hidden = !on || !upiOn || myUpi === undefined;
+    els.upiNow.textContent = myUpi || 'Not set';
   }
   function personEl(p) {
     const d = el('details', 'panel split-person'), sum = el('summary'), ul = el('ul', 'split-items');
@@ -80,7 +84,13 @@
     const more = el('span', 'more', '›'); more.setAttribute('aria-hidden', 'true');
     sum.append(el('b', '', p.name), net, more);
     const list = p.items.slice().sort((a, b) => isOpen(b.share) - isOpen(a.share)), open = list.filter(i => isOpen(i.share));
-    const owedToMe = open.filter(i => i.mine);
+    const owedToMe = open.filter(i => i.mine), iOwe = open.filter(i => !i.mine && i.share.status === 'owed');
+    if (iOwe.length && p.net < 0 && !p.key.startsWith('name:') && upiOn) {
+      const li = el('li'), row = el('div', 'row'), sum = iOwe.reduce((x, i) => x + paise(i.share.amount), 0);
+      const b = btn(`Pay ${M.rupees(sum / 100)} with UPI`, 'upi-pay', () => payUpi(p, iOwe, sum));
+      b.setAttribute('aria-label', `Pay ${p.name} ${M.rupees(sum / 100)} with a UPI app`);
+      row.append(b); li.append(row); ul.append(li);
+    }
     if (owedToMe.length > 1) {
       const li = el('li'), row = el('div', 'row');
       row.append(btn(`Got it all back (${M.rupees(owedToMe.reduce((x, i) => x + paise(i.share.amount), 0) / 100)})`, '', () => setStatus(owedToMe.map(i => i.share), 'settled', `${p.name}: all settled ✓`)));
@@ -152,6 +162,45 @@
     busy = false;
     await refresh();
     if (r) H.toast(r === true ? 'Split deleted' : r);
+  }
+
+  /* ---------------- UPI ---------------- */
+  const UPI = /^[a-z0-9][a-z0-9._-]{1,98}@[a-z][a-z0-9]{1,63}$/;
+  const onPhone = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  async function loadUpi(who) {
+    try {
+      const { data, error } = await S.client.rpc('upi_mine');
+      if (who !== uid) return;
+      if (error) { if (error.code === 'PGRST202' || /could not find|unknown function/i.test(error.message || '')) upiOn = false; return; }
+      myUpi = typeof data === 'string' && UPI.test(data) ? data : null;
+      els.upiIn.value = myUpi || '';
+    } catch { /* tried again on the next refresh */ }
+  }
+  async function saveUpi() {
+    const v = els.upiIn.value.trim().toLowerCase();
+    els.upiMsg.textContent = '';
+    if (v && !UPI.test(v)) { els.upiMsg.textContent = 'That doesn’t look like a UPI ID. It looks like name@bank, e.g. 98765xxxxx@ybl.'; els.upiIn.focus(); return; }
+    if (!navigator.onLine) { els.upiMsg.textContent = 'You’re offline. Reconnect and try again.'; return; }
+    try {
+      const { data, error } = await S.client.rpc('upi_set', { p_upi: v });
+      if (error) { console.warn('[hustl] upi:', error.message); els.upiMsg.textContent = /invalid/.test(error.message || '') ? 'That doesn’t look like a UPI ID.' : 'That didn’t work. Please try again.'; return; }
+      myUpi = data || null; els.upiIn.value = myUpi || '';
+      render();
+      H.toast(myUpi ? 'UPI ID saved. Friends who owe you can pay you with it.' : 'UPI ID removed');
+    } catch { els.upiMsg.textContent = 'Couldn’t reach the server. Please try again.'; }
+  }
+  // Opens the phone's UPI app with the amount filled in; the person still checks and pays there, then marks it as paid here.
+  async function payUpi(p, items, sum) {
+    if (busy) return;
+    if (!navigator.onLine) return H.toast('You’re offline. Reconnect and try again.');
+    let to = null;
+    try { const { data, error } = await S.client.rpc('upi_to_pay', { p_person: p.key }); if (!error) to = data; } catch { /* below */ }
+    if (typeof to !== 'string' || !UPI.test(to)) return H.toast(`${p.name} hasn’t added a UPI ID yet. Ask them to add it in Money → Split.`);
+    const note = (items.length === 1 ? items[0].split.note : `Hustl split, ${items.length} bills`).replace(/[^\p{L}\p{N} .,&'-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 50) || 'Hustl split';
+    const url = `upi://pay?pa=${encodeURIComponent(to)}&pn=${encodeURIComponent(p.name.slice(0, 40))}&am=${(sum / 100).toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
+    if (!onPhone()) return H.toast(`UPI apps are on your phone. Open Hustl there to pay ${p.name}, or pay ${to} from your UPI app.`, { duration: 9000 });
+    api.openUrl(url);
+    setTimeout(() => H.toast(`Paid ${p.name}? Mark it as paid so they can confirm.`, { duration: 15000, actionLabel: 'I’ve paid', action: () => setStatus(items.map(i => i.share), 'paid', `${p.name} will be asked to confirm`) }), 800);
   }
 
   /* ---------------- A new split ---------------- */
@@ -264,6 +313,7 @@
     els.form.addEventListener('submit', e => { e.preventDefault(); save(); });
     els.cancel.addEventListener('click', () => els.dlg.close());
     els.addName.addEventListener('click', addName);
+    els.upiForm.addEventListener('submit', e => { e.preventDefault(); saveUpi(); });
     els.name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addName(); } });
     els.how.forEach(b => b.addEventListener('click', () => {
       if (b.dataset.splitHow === 'own' && draft.how === 'equal') { const w = work(); draft.people.forEach((p, i) => { p.amount = w.shares[i] > 0 ? String(w.shares[i] / 100) : ''; }); }
@@ -286,7 +336,7 @@
     const onAuth = async s => {
       const now = s ? s.user.id : null;
       if (now === uid) return;
-      uid = now; splits = []; state = 'none'; openPeople.clear();
+      uid = now; splits = []; state = 'none'; openPeople.clear(); myUpi = undefined; upiOn = true; els.upiIn.value = ''; els.upiMsg.textContent = '';
       if (els.dlg.open) els.dlg.close();
       if (now) { const c = await H.store.get('splits:' + now, []); if (uid !== now) return; splits = clean(c); await learnMoney(); }
       render();
@@ -296,6 +346,7 @@
     render();
     onAuth(S.session);
   }
-  window.HustlSplit = { refresh, show, get splits() { return splits; } };
+  const api = { refresh, show, get splits() { return splits; }, openUrl: url => { location.href = url; } };
+  window.HustlSplit = api;
   init();
 })();

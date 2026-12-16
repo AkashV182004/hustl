@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-title" content="Hustl">
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/playfair.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=2.26.0">
+  <link rel="stylesheet" href="styles.css?v=2.27.0">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { var t = localStorage.getItem('hustl:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -486,6 +486,7 @@
         <div class="screen-head">
           <h2 class="section-title">Hustl AI</h2>
           <span class="ai-left" id="aiLeft"></span>
+          <button class="btn ghost small" type="button" data-voice-mode>🎙️ Voice mode</button>
           <button class="btn ghost small" type="button" data-study>📚 Study</button>
         </div>
         <div class="panel postcard" id="aiSignedOut" hidden>
@@ -626,6 +627,10 @@
               <option value="7">🔔 A week before</option>
             </select>
           </div>
+          <div class="receipt-row" id="moneyReceipt">
+            <div class="task-photos" id="moneyPhotos" aria-label="Receipt photos"></div>
+            <input type="file" id="moneyPhotoIn" accept="image/*" hidden>
+          </div>
           <p class="dlg-msg" id="moneyMsg" role="alert"></p>
           <div class="row end">
             <button class="btn ghost" type="button" id="moneyScan">🧾 Scan a bill</button>
@@ -687,6 +692,15 @@
               <button class="btn" type="button" id="splitNew">＋ Split a bill</button>
             </div>
             <div id="splitPeople"></div>
+            <details class="panel split-upi" id="splitUpi" hidden>
+              <summary><span>Your UPI ID</span> <b id="splitUpiNow">Not set</b></summary>
+              <form class="row split-upi-form" id="splitUpiForm" novalidate>
+                <input id="splitUpiIn" class="field" type="text" inputmode="email" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="100" placeholder="name@bank" aria-label="Your UPI ID">
+                <button class="btn small" type="submit">Save</button>
+              </form>
+              <p class="note">So friends who owe you on a split can pay you back from their UPI app. Only they see it, and only while they owe you. Leave it empty and save to remove it.</p>
+              <p class="dlg-msg" id="splitUpiMsg" role="alert"></p>
+            </details>
             <p class="note money-foot" id="splitEmpty">Paid for everyone? Add the bill and Hustl keeps track of who owes you. It only keeps records; nobody’s money is moved.</p>
             <p class="note money-foot" id="splitNote" role="status"></p>
           </div>
@@ -875,6 +889,29 @@
             <span class="toggle-switch" aria-hidden="true"></span>
             <span>Let Hustl AI see my Money <small>So it can answer “how much did I spend?”. Sends your totals, budgets, repeats and latest 30 expenses to Google with each message. Adding expenses by chat works either way.</small></span>
           </label>
+        </div>
+
+        <div class="panel" id="appsPanel" hidden>
+          <h3>Connected apps</h3>
+          <p class="note">Let Hustl AI use your other apps that have an MCP server (for example n8n, Zapier, Home Assistant or GitHub). It can look things up in them, and asks you before it changes anything there.</p>
+          <p class="note warn" id="appsOld" hidden>Hustl’s server needs its 2.27 update for this.</p>
+          <ul class="app-list" id="appsList"></ul>
+          <button class="btn ghost small" type="button" id="appsAdd">＋ Connect an app</button>
+          <form class="apps-form" id="appsForm" hidden novalidate>
+            <label class="field-label" for="appsName">Name</label>
+            <input id="appsName" class="field" type="text" maxlength="40" autocomplete="off" placeholder="e.g. My notes">
+            <label class="field-label" for="appsUrl">MCP server address</label>
+            <input id="appsUrl" class="field" type="url" inputmode="url" maxlength="300" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…/mcp">
+            <label class="field-label" for="appsKey">Access key, if the app gives you one</label>
+            <input id="appsKey" class="field" type="password" maxlength="4000" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <p class="note" id="appsKeyNote">Kept encrypted on Hustl’s server and only ever sent to this app. Nobody can see it again, not even you.</p>
+            <p class="dlg-msg" id="appsMsg" role="alert"></p>
+            <div class="row end">
+              <button class="btn ghost" type="button" id="appsCancel">Cancel</button>
+              <button class="btn" type="submit" id="appsSave">Save</button>
+            </div>
+          </form>
+          <p class="note spaced">What Hustl AI reads from an app goes to Google’s Gemini with your message. Only connect apps you trust.</p>
         </div>
 
         <div class="panel" id="lockPanel">
@@ -1397,6 +1434,20 @@
       <div class="row end"><button class="btn ghost" type="button" id="deckCancel">Cancel</button><button class="btn" type="submit">Save</button></div>
     </form>
   </dialog>
+  <dialog class="dlg" id="deckShareDlg" aria-labelledby="deckShareTitle">
+    <form id="deckShareForm" novalidate>
+      <h3 id="deckShareTitle">Share</h3>
+      <span class="field-label" id="deckShareWho">With whom?</span>
+      <div class="money-cats" id="deckShareFriends" role="group" aria-labelledby="deckShareWho"></div>
+      <p class="note" id="deckShareNone">Friends who follow you back show up here.</p>
+      <p class="note">They get a copy of the questions and answers, not how well you know them, and can add it to their sets or say no.</p>
+      <p class="dlg-msg" id="deckShareMsg" role="alert"></p>
+      <div class="row end">
+        <button class="btn ghost" type="button" id="deckShareCancel">Cancel</button>
+        <button class="btn" type="submit" id="deckShareSend">Share</button>
+      </div>
+    </form>
+  </dialog>
   <dialog class="dlg" id="cardDlg" aria-labelledby="cardTitle">
     <form id="cardForm" novalidate>
       <h3 id="cardTitle">New card</h3>
@@ -1589,6 +1640,7 @@
       <p class="dlg-msg" id="shareMsg" role="alert"></p>
       <div class="row end">
         <button class="btn ghost" type="button" id="shareCancel">Cancel</button>
+        <button class="btn ghost" type="button" id="shareSpend" hidden>🧾 Add to spending</button>
         <button class="btn" type="submit" id="shareAdd">Add task</button>
       </div>
     </form>
@@ -1832,6 +1884,23 @@
   </dialog>
 
   <!-- A photo, full screen -->
+  <!-- Voice mode (voicemode.js): talk to Hustl hands-free -->
+  <dialog class="voice-mode" id="voiceMode" aria-labelledby="vmTitle" data-mode="off">
+    <h2 class="sr-only" id="vmTitle">Voice mode</h2>
+    <button class="vm-close" type="button" id="vmClose" aria-label="Close voice mode">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <div class="vm-orb" id="vmOrb" aria-hidden="true"><span></span><span></span><span></span></div>
+    <p class="vm-state" id="vmState" role="status" aria-live="polite"></p>
+    <p class="vm-heard" id="vmHeard"></p>
+    <p class="vm-reply" id="vmReply"></p>
+    <button class="btn ghost" type="button" id="vmGo" hidden></button>
+    <button class="vm-mic" type="button" id="vmMic" aria-label="Talk" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+    </button>
+    <p class="vm-note">Say “stop” or “bye” to finish. Hustl listens only while this is open, and doesn’t record or keep the sound.</p>
+  </dialog>
+
   <dialog class="photo-view" id="photoView" aria-label="Photo">
     <img id="photoViewImg" alt="">
     <button class="photo-close" type="button" id="photoViewClose" aria-label="Close photo">
@@ -1912,47 +1981,51 @@
     </div>
   </div>
 
-  <script src="i18n.js?v=2.26.0"></script>
-  <script src="config.js?v=2.26.0"></script>
+  <script src="i18n.js?v=2.27.0"></script>
+  <script src="config.js?v=2.27.0"></script>
   <script src="vendor/supabase.js" defer></script>
-  <script src="app.js?v=2.26.0" defer></script>
-  <script src="sync.js?v=2.26.0" defer></script>
-  <script src="vnote.js?v=2.26.0" defer></script>
-  <script src="e2e.js?v=2.26.0" defer></script>
-  <script src="qr.js?v=2.26.0" defer></script>
-  <script src="speak.js?v=2.26.0" defer></script>
-  <script src="talk.js?v=2.26.0" defer></script>
-  <script src="pics.js?v=2.26.0" defer></script>
-  <script src="chat.js?v=2.26.0" defer></script>
-  <script src="groups.js?v=2.26.0" defer></script>
-  <script src="ai.js?v=2.26.0" defer></script>
-  <script src="money.js?v=2.26.0" defer></script>
-  <script src="goals.js?v=2.26.0" defer></script>
-  <script src="split.js?v=2.26.0" defer></script>
-  <script src="account.js?v=2.26.0" defer></script>
-  <script src="summary.js?v=2.26.0" defer></script>
-  <script src="evening.js?v=2.26.0" defer></script>
-  <script src="report.js?v=2.26.0" defer></script>
-  <script src="tour.js?v=2.26.0" defer></script>
-  <script src="notify.js?v=2.26.0" defer></script>
-  <script src="calendar.js?v=2.26.0" defer></script>
-  <script src="planner.js?v=2.26.0" defer></script>
-  <script src="voice.js?v=2.26.0" defer></script>
-  <script src="when.js?v=2.26.0" defer></script>
-  <script src="photos.js?v=2.26.0" defer></script>
-  <script src="templates.js?v=2.26.0" defer></script>
-  <script src="habits.js?v=2.26.0" defer></script>
-  <script src="countdowns.js?v=2.26.0" defer></script>
-  <script src="share.js?v=2.26.0" defer></script>
-  <script src="calfeed.js?v=2.26.0" defer></script>
-  <script src="lists.js?v=2.26.0" defer></script>
-  <script src="streaks.js?v=2.26.0" defer></script>
-  <script src="invite.js?v=2.26.0" defer></script>
-  <script src="give.js?v=2.26.0" defer></script>
-  <script src="challenges.js?v=2.26.0" defer></script>
-  <script src="study.js?v=2.26.0" defer></script>
-  <script src="focus.js?v=2.26.0" defer></script>
-  <script src="search.js?v=2.26.0" defer></script>
-  <script src="lock.js?v=2.26.0" defer></script>
+  <script src="app.js?v=2.27.0" defer></script>
+  <script src="sync.js?v=2.27.0" defer></script>
+  <script src="vnote.js?v=2.27.0" defer></script>
+  <script src="e2e.js?v=2.27.0" defer></script>
+  <script src="qr.js?v=2.27.0" defer></script>
+  <script src="speak.js?v=2.27.0" defer></script>
+  <script src="talk.js?v=2.27.0" defer></script>
+  <script src="pics.js?v=2.27.0" defer></script>
+  <script src="chat.js?v=2.27.0" defer></script>
+  <script src="groups.js?v=2.27.0" defer></script>
+  <script src="ai.js?v=2.27.0" defer></script>
+  <script src="money.js?v=2.27.0" defer></script>
+  <script src="goals.js?v=2.27.0" defer></script>
+  <script src="split.js?v=2.27.0" defer></script>
+  <script src="account.js?v=2.27.0" defer></script>
+  <script src="summary.js?v=2.27.0" defer></script>
+  <script src="evening.js?v=2.27.0" defer></script>
+  <script src="report.js?v=2.27.0" defer></script>
+  <script src="tour.js?v=2.27.0" defer></script>
+  <script src="notify.js?v=2.27.0" defer></script>
+  <script src="calendar.js?v=2.27.0" defer></script>
+  <script src="planner.js?v=2.27.0" defer></script>
+  <script src="voice.js?v=2.27.0" defer></script>
+  <script src="when.js?v=2.27.0" defer></script>
+  <script src="photos.js?v=2.27.0" defer></script>
+  <script src="receipts.js?v=2.27.0" defer></script>
+  <script src="templates.js?v=2.27.0" defer></script>
+  <script src="habits.js?v=2.27.0" defer></script>
+  <script src="countdowns.js?v=2.27.0" defer></script>
+  <script src="share.js?v=2.27.0" defer></script>
+  <script src="calfeed.js?v=2.27.0" defer></script>
+  <script src="lists.js?v=2.27.0" defer></script>
+  <script src="streaks.js?v=2.27.0" defer></script>
+  <script src="invite.js?v=2.27.0" defer></script>
+  <script src="give.js?v=2.27.0" defer></script>
+  <script src="challenges.js?v=2.27.0" defer></script>
+  <script src="study.js?v=2.27.0" defer></script>
+  <script src="deckshare.js?v=2.27.0" defer></script>
+  <script src="focus.js?v=2.27.0" defer></script>
+  <script src="search.js?v=2.27.0" defer></script>
+  <script src="lock.js?v=2.27.0" defer></script>
+  <script src="voicemode.js?v=2.27.0" defer></script>
+  <script src="apps.js?v=2.27.0" defer></script>
 </body>
 </html>

@@ -334,7 +334,7 @@
     const ic = document.createElement('span'); ic.className = 'ml-ic'; ic.textContent = label(e.category)[0]; ic.setAttribute('aria-hidden', 'true');
     const txt = document.createElement('span'); txt.className = 'ml-txt';
     const t1 = document.createElement('b'); t1.textContent = e.note || label(e.category)[1];
-    const t2 = document.createElement('small'); t2.textContent = label(e.category)[1];
+    const t2 = document.createElement('small'); t2.textContent = label(e.category)[1] + (e.photos && e.photos.length ? ' · 🧾' : '');
     txt.append(t1, t2);
     const amt = document.createElement('span'); amt.className = 'ml-amt'; amt.textContent = (e.kind === 'income' ? '+' : '') + rupees(e.amount);
     edit.append(ic, txt, amt);
@@ -384,6 +384,7 @@
     els.kindRow.hidden = els.repeat.hidden = !!editing;
     els.scan.hidden = !!editing || inc;
     els.remind.hidden = !rep || inc;
+    if (window.HustlReceipts) window.HustlReceipts.show(!inc && !rep);   // receipts: spending only, not repeats
     if (rep === 'once') els.save.textContent = inc ? 'Add income' : 'Add bill';
     els.date.max = rep ? '' : H.dayKey();
   }
@@ -391,6 +392,7 @@
   /* ---------------- Adding, editing, deleting ---------------- */
   function resetForm() {
     editing = null;
+    if (window.HustlReceipts) window.HustlReceipts.reset(null);
     els.form.reset();
     setKind(kind);
     els.cancel.hidden = true;
@@ -400,8 +402,9 @@
   function setDate(day) { els.date.max = !editing && els.repeat.value ? '' : H.dayKey(); els.date.value = day; }
 
   async function submit() {
-    const input = { amount: els.amount.value, category: cat, note: els.note.value, spent_on: els.date.value || H.dayKey() };
     const every = editing ? '' : els.repeat.value;
+    const input = { amount: els.amount.value, category: cat, note: els.note.value, spent_on: els.date.value || H.dayKey(),
+      ...(kind === 'expense' && !every && window.HustlReceipts ? { photos: window.HustlReceipts.ids } : {}) };
     const r = editing ? await H.changeMoney(kind, editing, input) : every ? await H.addRepeat({ ...input, kind, every, starts_on: input.spent_on, remind: els.remind.value }) : await H.addMoney(kind, input);
     if (r.error) { els.msg.textContent = r.error; (/amount|spent|came in|large/i.test(r.error) ? els.amount : els.date).focus(); return; }
     const was = editing;
@@ -415,6 +418,7 @@
     }
     const e = r[kind];
     view = e.spent_on.slice(0, 7);
+    if (window.HustlReceipts && kind === 'expense') window.HustlReceipts.saved();
     resetForm();
     render();
     H.toast(was ? 'Saved ✓' : `Added ${kind === 'income' ? '+' : ''}${rupees(e.amount)} · ${label(e.category, kind)[1]}${kind === 'expense' ? catWarning(e) : ''}`);
@@ -436,6 +440,7 @@
     els.amount.value = String(e.amount);
     els.note.value = e.note;
     els.repeat.value = '';
+    if (window.HustlReceipts) window.HustlReceipts.reset(k === 'expense' ? e : null);
     words();
     setDate(e.spent_on);
     pickCat(e.category);
@@ -575,6 +580,25 @@
     H.flash(els.list.querySelector(`[data-id="${CSS.escape(id)}"]`));
   }
 
-  window.HustlMoney = { show, setTab, csv, cats: CATS, incomeCats: IN_CATS, label, rupees, total, monthKey, render, get tab() { return tab; }, get view() { return view; }, set view(v) { view = v; render(); } };
+  // What Hustl AI read from a receipt (receipts.js): into the form, to check before adding.
+  function fill({ amount, category, note, day }) {
+    if (amount) els.amount.value = String(amount);
+    if (CATS[category]) pickCat(category);
+    if (note) els.note.value = note;
+    if (day) setDate(day);
+    els.msg.textContent = '';
+    els.amount.focus({ preventScroll: true });
+  }
+  // A new expense, ready on screen (a shared screenshot starts here).
+  async function startExpense() {
+    await H.openScreen('money');
+    setTab('spend');
+    if (editing) resetForm();
+    els.repeat.value = '';
+    setKind('expense');
+    els.form.scrollIntoView({ block: 'start' });
+  }
+
+  window.HustlMoney = { show, fill, startExpense, setTab, csv, cats: CATS, incomeCats: IN_CATS, label, rupees, total, monthKey, render, get tab() { return tab; }, get view() { return view; }, set view(v) { view = v; render(); } };
   init();
 })();

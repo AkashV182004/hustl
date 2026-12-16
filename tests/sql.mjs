@@ -43,6 +43,12 @@ await db.exec(`
   grant usage on schema storage to anon, authenticated;
   grant select, insert, update, delete on storage.objects to anon, authenticated;
   create publication supabase_realtime;
+  -- Supabase Vault, small: secrets the API roles can't read (the real one encrypts them)
+  create schema vault;
+  create table vault.secrets (id uuid primary key default gen_random_uuid(), name text unique, description text, secret text not null);
+  create function vault.create_secret(new_secret text, new_name text default null, new_description text default '', new_key_id uuid default null) returns uuid language sql as
+    $$ insert into vault.secrets (secret, name, description) values (new_secret, new_name, new_description) returning id $$;
+  create view vault.decrypted_secrets as select id, name, description, secret, secret as decrypted_secret from vault.secrets;
   grant usage on schema public to anon, authenticated, service_role;
   -- Supabase's default privileges (RLS is what actually restricts access)
   alter default privileges in schema public grant all on tables to anon, authenticated;
@@ -1012,6 +1018,96 @@ const f = await (async () => { try { await db.exec('set role service_role'); ret
 ok(f && f.countdowns.length === 8 && f.countdowns.every(c => c.title && c.on_day) && !f.countdowns.some(c => c.title === 'Twelve'), 'the calendar link carries countdowns (not deleted ones)');
 await db.exec(`delete from auth.users where id in ('${QA}', '${QB}')`);
 ok((await db.query(`select (select count(*) from public.countdowns)::int + (select count(*) from public.countdown_pushes)::int as n`)).rows[0].n === 0, 'deleting an account takes its countdowns with it');
+}
+console.log('\n▶ connected apps (MCP)');
+{
+  const MA = 'b8111111-1111-4111-8111-111111111111', MB = 'b8222222-2222-4222-8222-222222222222';
+  await db.exec([['ma', MA], ['mb', MB]].map(([n, u]) => `insert into auth.users (id, email, raw_user_meta_data) values ('${u}', '${n}@x.test', '{"username":"${n}"}');`).join(''));
+  const save = (who, id, name, url, key, on = true) => one(who, 'select public.mcp_save($1, $2, $3, $4, $5)', [id, name, url, key, on]);
+  const a1 = await save(MA, null, 'Notes app', 'https://mcp.notes.example.com/mcp', 'sk-secret-1');
+  ok(typeof a1 === 'string', 'you can connect an app, with its key');
+  const list = (await as(MA, 'select * from public.mcp_list()')).rows;
+  ok(list.length === 1 && list[0].has_key === true && !JSON.stringify(list).includes('sk-secret-1'), 'your list shows it has a key, never the key');
+  ok(!!(await as(MA, 'select * from public.mcp_servers')).error && !!(await as(MA, 'select * from vault.secrets')).error && !!(await as(MA, 'select * from vault.decrypted_secrets')).error, 'the table and the keys can’t be read directly');
+  ok(!!(await as(MA, `select * from public.mcp_servers_for('${MA}')`)).error, 'and the key-reading function is for the server only');
+  const forServer = async (u, all = false) => { await db.exec('set role service_role'); try { return (await db.query('select * from public.mcp_servers_for($1, $2)', [u, all])).rows; } finally { await db.exec('reset role'); } };
+  ok((await forServer(MA))[0].key === 'sk-secret-1', 'the Hustl AI server gets the key');
+  ok((await db.query(`select secret_id is not null as k from public.mcp_servers where id = '${a1}'`)).rows[0].k && (await db.query(`select count(*)::int n from vault.secrets`)).rows[0].n === 1, 'kept in the vault, not in the table');
+  for (const bad of ['http://plain.example.com/mcp', 'https://localhost', 'https://x', 'https://a.example.com:8080/mcp', 'https://a b.example.com', 'javascript:alert(1)'])
+    ok(!!(await save(MA, null, 'Bad', bad, null)).error, `a bad address is refused: ${bad}`);
+  ok(!!(await save(MA, null, '', 'https://a.example.com', null)).error && !!(await save(MA, null, 'x'.repeat(41), 'https://a.example.com', null)).error, 'a name is needed, 40 letters at most');
+  ok(!!(await save(MA, a1, 'Notes app', 'https://evil.example.net/mcp', null)).error, 'moving to a new address needs the key again');
+  ok(!(await save(MA, a1, 'Notes', 'https://mcp.notes.example.com/mcp', null, false)).error && (await forServer(MA)).length === 0 && (await forServer(MA, true))[0].key === 'sk-secret-1', 'renaming or switching it off keeps the key; switched off, Hustl AI doesn’t use it');
+  ok(!(await save(MA, a1, 'Notes', 'https://new.notes.example.com/mcp', 'sk-secret-2')).error && (await forServer(MA))[0].key === 'sk-secret-2' && (await db.query(`select count(*)::int n from vault.secrets`)).rows[0].n === 1, 'a new key replaces the old one (the old one is removed)');
+  ok(!(await save(MA, a1, 'Notes', 'https://new.notes.example.com/mcp', '')).error && (await forServer(MA))[0].key === null && (await db.query(`select count(*)::int n from vault.secrets`)).rows[0].n === 0, 'an empty key removes it');
+  ok(!!(await save(MB, a1, 'Mine now', 'https://new.notes.example.com/mcp', 'x')).error && (await as(MB, 'select * from public.mcp_list()')).rows.length === 0, 'nobody else can see or change your apps');
+  await as(MB, `select public.mcp_delete('${a1}')`);
+  ok((await as(MA, 'select * from public.mcp_list()')).rows.length === 1, 'or remove them');
+  for (let i = 2; i <= 5; i++) await save(MA, null, `App ${i}`, `https://app${i}.example.com/mcp`, `key-${i}`);
+  ok(!!(await save(MA, null, 'Six', 'https://six.example.com/mcp', null)).error, 'five apps at most');
+  ok(!!(await as(null, 'select * from public.mcp_list()')).error || (await as(null, 'select * from public.mcp_list()')).rows.length === 0, 'signed out: nothing');
+  await as(MA, `select public.mcp_delete('${a1}')`);
+  ok((await as(MA, 'select * from public.mcp_list()')).rows.length === 4 && (await db.query(`select count(*)::int n from vault.secrets`)).rows[0].n === 4, 'removing an app removes its key from the vault');
+  await db.exec(`delete from auth.users where id in ('${MA}', '${MB}')`);
+  ok((await db.query(`select (select count(*) from public.mcp_servers)::int + (select count(*) from vault.secrets)::int as n`)).rows[0].n === 0, 'deleting an account takes its apps and keys with it');
+}
+console.log('\n▶ shared study sets + UPI IDs');
+{
+  const SA = 'b9111111-1111-4111-8111-111111111111', SB = 'b9222222-2222-4222-8222-222222222222', SC = 'b9333333-3333-4333-8333-333333333333';
+  await db.exec([['sa', SA], ['sb', SB], ['sc', SC]].map(([n, u]) => `insert into auth.users (id, email, raw_user_meta_data) values ('${u}', '${n}@x.test', '{"username":"${n}"}');`).join(''));
+  for (const [x, y] of [[SA, SB], [SB, SA], [SA, SC]]) await as(x, `insert into public.follows (follower_id, followee_id) values ('${x}', '${y}')`);
+  const give = (who, id, to, title, cards) => as(who, 'select public.deck_give($1, $2, $3, $4)', [id, to, title, JSON.stringify(cards)]);
+  const offers = async who => (await one(who, 'select public.my_deck_offers()')) || [];
+  const D1 = 'c1111111-1111-4111-8111-111111111111', D2 = 'c2222222-2222-4222-8222-222222222222', D3 = 'c3333333-3333-4333-8333-333333333333';
+  const cards = [{ id: 'x1', f: ' What is H2O? ', b: 'Water', w: ['Salt', '', 'Air', 'Fire', 'Ice'], box: 5, due: '2030-01-01' }, { f: 'Empty back', b: '  ' }, { f: 'Capital of India', b: 'New Delhi' }, 'junk'];
+  ok(!(await give(SA, D1, SB, '  Chemistry   basics ', cards)).error, 'you can share a study set with a friend');
+  ok(!(await give(SA, D1, SB, 'Chemistry basics', cards)).error && (await db.query(`select count(*)::int n from public.deck_offers`)).rows[0].n === 1, 'sending it again changes nothing');
+  const row = (await db.query(`select title, cards from public.deck_offers where id = '${D1}'`)).rows[0];
+  ok(row.title === 'Chemistry basics' && row.cards.length === 2 && row.cards[0].f === 'What is H2O?' && JSON.stringify(row.cards[0].w) === '["Salt","Air","Fire"]' && !('box' in row.cards[0]) && !('due' in row.cards[0]) && !('id' in row.cards[0]), 'only the questions and answers go: no progress, no empty cards');
+  ok((await db.query(`select kind, text from public.friend_events where user_id = '${SB}' and kind = 'deck'`)).rows[0]?.text === 'Chemistry basics', 'your friend is told');
+  ok(!!(await give(SA, D2, SC, 'Not mutual', cards)).error, 'only friends who follow you back');
+  ok(!!(await give(SB, D1, SA, 'Steal id', cards)).error && !!(await give(SA, D2, SB, '', cards)).error && !!(await give(SA, D2, SB, 'No cards', [{ f: 'a', b: '' }])).error && !!(await give(SA, D2, SB, 'Too many', Array.from({ length: 201 }, (_, i) => ({ f: 'q' + i, b: 'a' })))).error && !!(await give(null, D2, SB, 'x', cards)).error, 'not someone else’s id, a set with no name or cards, over 200 cards, or signed out');
+  ok(!!(await as(SB, 'select * from public.deck_offers')).error, 'the table can’t be read directly');
+  let got = await offers(SB);
+  ok(got.length === 1 && !got[0].mine && got[0].cards.length === 2 && got[0].person.id === SA && got[0].n === 2, 'your friend sees it, with its cards');
+  ok((await offers(SA))[0].mine && (await offers(SA))[0].cards === null && (await offers(SC)).length === 0, 'you see you gave it (without the cards); nobody else sees it');
+  ok(!!(await as(SA, 'select public.deck_answer($1, true)', [D1])).error && !!(await as(SC, 'select public.deck_answer($1, true)', [D1])).error, 'only your friend can answer');
+  const added = await one(SB, 'select public.deck_answer($1, true)', [D1]);
+  ok(added && added.title === 'Chemistry basics' && added.cards.length === 2 && (await offers(SA))[0].status === 'added', 'adding it gives the cards; you see they added it');
+  ok((await one(SB, 'select public.deck_answer($1, true)', [D1]))?.cards.length === 2 && !!(await as(SB, 'select public.deck_answer($1, false)', [D1])).error, 'asking again gives the same; no saying no after adding');
+  await give(SA, D2, SB, 'Second', cards);
+  ok((await one(SB, 'select public.deck_answer($1, false)', [D2])) === null && (await db.query(`select jsonb_array_length(cards) n from public.deck_offers where id = '${D2}'`)).rows[0].n === 0, 'saying no throws the cards away');
+  await give(SA, D3, SB, 'Third', cards);
+  await as(SB, `select public.block_user('${SA}')`);
+  ok((await offers(SB)).length === 0 && !!(await as(SB, 'select public.deck_answer($1, true)', [D3])).error && (await db.query(`select status from public.deck_offers where id = '${D3}'`)).rows[0].status === 'declined', 'blocking drops sets nobody answered');
+  await as(SB, `select public.unblock_user('${SA}')`);
+  for (const [x, y] of [[SA, SB], [SB, SA]]) await as(x, `insert into public.follows (follower_id, followee_id) values ('${x}', '${y}')`);   // a block ends the follow
+  await as(SA, 'select public.deck_unsend($1)', [D1]);
+  await as(SB, 'select public.deck_unsend($1)', [D2]);
+  ok((await db.query(`select count(*)::int n from public.deck_offers where id = '${D1}'`)).rows[0].n === 0 && (await db.query(`select count(*)::int n from public.deck_offers where id = '${D2}'`)).rows[0].n === 1, 'the giver can clear one from their list; the friend can’t');
+  let fine = 0;
+  for (let i = 0; i < 10; i++) if (!(await give(SA, `d${i}111111-1111-4111-8111-111111111111`, SB, 'Set ' + i, cards)).error) fine++;
+  ok(fine === 10 && !!(await give(SA, 'e1111111-1111-4111-8111-111111111111', SB, 'Eleventh', cards)).error, 'at most 10 waiting for the same friend');
+
+  // UPI IDs
+  ok((await one(SA, 'select public.upi_set($1)', ['  Asha.K@OKAXIS '])) === 'asha.k@okaxis' && (await one(SA, 'select public.upi_mine()')) === 'asha.k@okaxis', 'you can save your UPI ID (kept in small letters)');
+  for (const bad of ['asha', 'asha@', '@okaxis', 'a@1bank', 'as ha@okaxis', 'asha@ok-axis', 'upi://pay?pa=x@y', 'x'.repeat(99) + '@ok'])
+    ok(!!(await as(SA, 'select public.upi_set($1)', [bad])).error, `a wrong UPI ID is refused: ${bad.slice(0, 30)}`);
+  ok(!!(await as(SB, 'select * from public.payment_ids')).error, 'the table can’t be read directly');
+  ok((await one(SB, 'select public.upi_to_pay($1)', [SA])) === null, 'a friend who owes you nothing can’t see it');
+  const SP = 'c4444444-4444-4444-8444-444444444444';
+  ok(!(await as(SA, 'select public.split_create($1, $2, $3, $4, $5, $6)', [SP, 'Dinner', 900, 'food', new Date().toISOString().slice(0, 10), JSON.stringify([{ person: SB, amount: 300 }])])).error, '(a split)');
+  ok((await one(SB, 'select public.upi_to_pay($1)', [SA])) === 'asha.k@okaxis' && (await one(SC, 'select public.upi_to_pay($1)', [SA])) === null && (await one(SA, 'select public.upi_to_pay($1)', [SB])) === null, 'a friend who owes you on a split gets it; nobody else does, and it doesn’t work the other way');
+  const share = (await db.query(`select id from public.split_shares where split_id = '${SP}'`)).rows[0].id;
+  await as(SB, 'select public.split_status($1, $2)', [share, 'paid']);
+  ok((await one(SB, 'select public.upi_to_pay($1)', [SA])) === null, 'once they say it’s paid, they don’t get it any more');
+  await as(SB, 'select public.split_status($1, $2)', [share, 'owed']);
+  await as(SB, `select public.block_user('${SA}')`);
+  ok((await one(SB, 'select public.upi_to_pay($1)', [SA])) === null, 'nor across a block');
+  ok((await one(SA, 'select public.upi_set($1)', [''])) === null && (await one(SA, 'select public.upi_mine()')) === null, 'an empty one removes it');
+  await one(SA, 'select public.upi_set($1)', ['asha@ybl']);
+  await db.exec(`delete from auth.users where id in ('${SA}', '${SB}', '${SC}')`);
+  ok((await db.query(`select (select count(*) from public.deck_offers)::int + (select count(*) from public.payment_ids)::int as n`)).rows[0].n === 0, 'deleting an account takes its shared sets and UPI ID with it');
 }
 const pub = (await db.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by 1`)).rows.map(r => r.tablename);
 ok(['alarms', 'completion_log', 'expenses', 'incomes', 'messages', 'money_budget', 'money_goal_moves', 'money_goals', 'money_repeats', 'notes', 'tasks', 'day_plans', 'shared_list_items', 'group_messages', 'study_decks', 'countdowns'].every(t => pub.includes(t)), 'tasks, streak log, notes, alarms, messages and money send live updates');

@@ -25,7 +25,7 @@ const onServer = async (page, fn, ms = 10000) => { for (const end = Date.now() +
 console.log('\n▶ quick actions on the app icon');
 {
   const m = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'));
-  ok(m.shortcuts.map(s => s.short_name).join() === 'Add task,Reminder,Spending,Hustl AI,Chats', 'five quick actions: add a task, a reminder, spending, Hustl AI, chats');
+  ok(m.shortcuts.map(s => s.short_name).join() === 'Add task,Voice,Reminder,Spending,Hustl AI,Chats', 'six quick actions: add a task, voice mode (2.27), a reminder, spending, Hustl AI, chats');
   ok(m.shortcuts.every(s => s.icons[0].sizes === '96x96' && fs.readFileSync(path.join(root, s.icons[0].src)).readUInt32BE(16) === 96), 'each with its own 96 px picture');
   const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
   ok(m.shortcuts.every(s => sw.includes(`'./${s.icons[0].src}'`)), 'kept for offline');

@@ -185,8 +185,9 @@ export async function sendGroups(ctx, sender = null) {
   return sent;
 }
 export function friendMessage(e) {
-  const t = String(e.text || ''), say = { task: `Gave you a task: ${t}`, task_accepted: `Added your task: ${t}`, task_declined: `Can’t do: ${t}`, task_done: `Done ✓ ${t}`, challenge: `Invites you to ${t}` }[e.kind] || t;
-  return { kind: 'friend', go: e.kind === 'challenge' ? 'challenges' : 'given', title: e.from_name, body: e.preview ? say : 'Open Hustl to see it.', tag: e.kind === 'challenge' ? 'challenge' : 'given' };
+  const t = String(e.text || ''), say = { task: `Gave you a task: ${t}`, task_accepted: `Added your task: ${t}`, task_declined: `Can’t do: ${t}`, task_done: `Done ✓ ${t}`, challenge: `Invites you to ${t}`, deck: `Shared a study set: ${t}` }[e.kind] || t;
+  const go = e.kind === 'challenge' ? 'challenges' : e.kind === 'deck' ? 'study' : 'given';
+  return { kind: 'friend', go, title: e.from_name, body: e.preview ? say : 'Open Hustl to see it.', tag: go === 'challenges' ? 'challenge' : go };
 }
 export async function sendFriends(ctx) {
   let sent = 0;
