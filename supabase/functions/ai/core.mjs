@@ -239,6 +239,7 @@ export async function handle(req, ctx) {
   let body;
   try { body = await req.json(); } catch { return json({ error: 'bad_request' }, 400); }
   if (body && body.op === 'apps_check') return checkApp(ctx, user, body.app);
+  if (body && body.op === 'live') return liveToken(ctx, user, body);
   if (body && body.confirm && typeof body.confirm === 'object') body.image = null;   // a confirm never carries a photo
   // Voice mode can ask for the answer as it is written: lines of JSON, { t } for each piece of text, then { done, status, …the usual answer }.
   if (body && body.stream === true && !body.confirm && typeof TransformStream !== 'undefined') {
@@ -286,76 +287,112 @@ async function chat(body, user, ctx, emit) {
   const apps = declare(conns);
   if (saved.length) req_ = buildRequest(body.messages, body.context || {}, body.image, { list: apps.list, note: appsNote(conns, failed) }, { voice });
 
-  // Walk the model list. Every call has a time limit, and the whole walk stays under ~50 s so a phone never
-  // waits minutes. Used-up models are remembered and skipped until Google resets them.
+  // Race the model list. Each model is asked for a streamed answer; if it hasn't started answering within a few seconds,
+  // the next one is asked too, and whichever starts first answers (the others are dropped). So a slow or stuck model
+  // costs seconds, not its whole time limit, and nothing has to be remembered between requests (the function restarts
+  // often). Used-up models are still skipped until Google resets them. Every attempt's time goes to the function's log.
   const list = String(ctx.env.GEMINI_MODELS || '').split(',').map(m => m.trim()).filter(Boolean);
   const models = list.length ? list : MODELS;
   const clock = ctx.now || Date.now;
   const started = clock();
-  const ask = (model, ms, body, stream = false) => ctx.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`, {
+  const ask = (model, ms, body, stream = false, signal) => ctx.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ctx.env.GEMINI_API_KEY },
     body: JSON.stringify(body),
-    signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined,
+    signal: signal || (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined),
   });
   const fresh = models.filter(m => !(resting.get(m) > clock()));
   const order = fresh.length ? fresh : models;   // everything resting: try them all anyway (the reset may have come)
   if (body.confirm && typeof body.confirm === 'object') return confirmApp(ctx, user, body.confirm, req_, order[0], ask, limit, count);
-  let res = null, detail = '', used = order[0], payload = req_, allQuota = true, lastStatus = 0;
-  for (let i = 0; i < order.length; i++) {
-    const model = order[i];
-    for (let tries = 0; tries < 3; tries++) {
-      const left = 50000 - (clock() - started);
-      if (left < 4000) break;
-      used = model;
-      try {
-        res = await ask(model, Math.min((i === 0 ? 10000 : 14000) + (hasPhoto ? 8000 : 0) + (long ? 10000 : 0), left), payload, !!emit);
-      } catch (e) {
-        res = null; allQuota = false; detail = String(e && e.message || e);
-        resting.set(model, clock() + 60 * 1000);            // no answer in time: give it a minute
-        break;
-      }
-      if (res.ok) break;
+  const hedge = Number(ctx.env.HEDGE_MS) || (voice ? 2500 : 4000) + (hasPhoto ? 4000 : 0) + (long ? 4000 : 0);
+  const sleep = ctx.sleep || (ms => new Promise(r => setTimeout(r, ms)));
+  const payloads = new Map();   // per model: the request, after any thinking-setting fallback
+  const running = new Set();
+  let detail = '', lastStatus = 0, allQuota = true, keyRefused = false, retried = false, next = 0;
+  // One model: → { ok, model, s (the stream), ms } once it starts answering, or { fail, model, res?, err? }
+  const attempt = (model, tryNo = 0) => {
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t0 = clock(), left = Math.max(4000, 50000 - (t0 - started));
+    const timer = ctl ? setTimeout(() => ctl.abort(), left) : 0;
+    const payload = payloads.get(model) || req_;
+    const job = { model, ctl, timer, tryNo };
+    job.p = (async () => {
+      let res;
+      try { res = await ask(model, left, payload, true, ctl && ctl.signal); }
+      catch (e) { return { fail: true, job, err: String(e && e.message || e), ms: clock() - t0 }; }
+      if (!res.ok) return { fail: true, job, res, ms: clock() - t0 };
+      const s = streamOf(res);
+      if (!(await s.first)) return { fail: true, job, err: 'no answer', ms: clock() - t0, s };
+      return { ok: true, job, s, ms: clock() - t0 };
+    })();
+    running.add(job);
+    return job;
+  };
+  const canTry = () => 50000 - (clock() - started) >= 4000;   // the whole walk stays under ~50 s, so a phone never waits minutes
+  const launchNext = () => (next < order.length && canTry() ? attempt(order[next++]) : null);
+  let win = null;
+  launchNext();
+  while (running.size && !win) {
+    let wake;
+    const timer = next < order.length && canTry() ? new Promise(r => { wake = setTimeout(() => r('hedge'), hedge); }) : new Promise(() => {});
+    const r = await Promise.race([...[...running].map(j => j.p), timer]);
+    clearTimeout(wake);
+    if (r === 'hedge') { console.log(`ai: ${[...running].map(j => j.model).join(', ')} slow to start after ${hedge}ms, also asking the next model`); launchNext(); continue; }
+    running.delete(r.job);
+    if (!r.ok) clearTimeout(r.job.timer);   // the one that answers keeps its time limit for the rest of the answer
+    if (r.ok) { win = r; console.log(`ai: ${r.job.model} started answering in ${r.ms}ms (${clock() - started}ms since the request)`); break; }
+    const model = r.job.model;
+    if (r.err) {
+      console.log(`ai: ${model} failed after ${r.ms}ms: ${r.err.slice(0, 120)}`);
+      allQuota = false; detail = r.err;
+      resting.set(model, clock() + 60 * 1000);   // no answer in time: give it a minute
+    } else {
+      const res = r.res;
       lastStatus = res.status;
       detail = await res.text().catch(() => '');
+      console.log(`ai: ${model} answered ${res.status} after ${r.ms}ms`);
       const quota = res.status === 429 && /quota|billing/i.test(detail);
-      if (quota) { resting.set(model, nextPacificMidnight(clock())); break; }   // used up until Google's reset
-      allQuota = false;
-      if (res.status === 400 && /thinking/i.test(detail) && payload.generationConfig.thinkingConfig) {
-        const g = payload.generationConfig;   // this model won't take the thinking setting: from MINIMAL try LOW, then none
-        payload = { ...payload, generationConfig: g.thinkingConfig.thinkingLevel === 'MINIMAL' ? { ...g, thinkingConfig: { thinkingLevel: 'LOW' } } : { maxOutputTokens: g.maxOutputTokens } };
-        continue;
+      if (quota) resting.set(model, nextPacificMidnight(clock()));   // used up until Google's reset
+      else {
+        allQuota = false;
+        const pay = payloads.get(model) || req_, g = pay.generationConfig;
+        if (res.status === 400 && /thinking/i.test(detail) && g.thinkingConfig) {   // this model won't take the thinking setting: from MINIMAL try LOW, then none
+          payloads.set(model, { ...pay, generationConfig: g.thinkingConfig.thinkingLevel === 'MINIMAL' ? { ...g, thinkingConfig: { thinkingLevel: 'LOW' } } : { maxOutputTokens: g.maxOutputTokens } });
+          if (canTry()) { attempt(model, r.job.tryNo + 1); continue; }
+        }
+        if (res.status === 401 || res.status === 403) { keyRefused = true; break; }   // the key itself is the problem
+        if ((res.status === 503 || res.status === 500 || res.status === 429) && model === order[0] && !retried) {
+          retried = true;   // the first model: one quick second try (unless another model is already on it)
+          if (!running.size && canTry()) { await sleep(1200); attempt(model, 1); continue; }
+        } else if (res.status === 503 || res.status === 500 || res.status === 429) resting.set(model, clock() + 60 * 1000);
       }
-      if (res.status === 401 || res.status === 403) break;  // the key itself is the problem
-      if ((res.status === 503 || res.status === 500 || res.status === 429) && tries === 0 && i === 0) {
-        await (ctx.sleep || (ms => new Promise(r => setTimeout(r, ms))))(1200);   // the first model: one quick second try
-        continue;
-      }
-      if (res.status === 503 || res.status === 500 || res.status === 429) resting.set(model, clock() + 60 * 1000);
-      break;
     }
-    if (res && res.ok) break;
-    if (res && (res.status === 401 || res.status === 403)) break;
-    payload = req_;
+    if (!running.size) launchNext();   // nothing else is on it: the next model now
   }
-  if (res && res.ok) resting.delete(used);
-  if (!res) return json({ error: 'upstream', reason: detail.slice(0, 200), message: 'Hustl AI is busy right now. Try again in a minute.' }, 502);
-  if (res.status === 401 || res.status === 403) {
-    console.error('gemini key rejected', res.status, detail.slice(0, 300));
-    return json({ error: 'upstream', reason: `${res.status}`, message: 'Hustl AI isn’t set up correctly (the Gemini key was refused).' }, 502);
+  for (const j of running) { clearTimeout(j.timer); if (j.ctl) j.ctl.abort(); }   // the slower ones are dropped
+  running.clear();
+  const used = win ? win.job.model : order[0];
+  if (win) resting.delete(used);
+  else console.log(`ai: no model answered (${clock() - started}ms)`);
+  if (!win && keyRefused) {
+    console.error('gemini key rejected', lastStatus, detail.slice(0, 300));
+    return json({ error: 'upstream', reason: `${lastStatus}`, message: 'Hustl AI isn’t set up correctly (the Gemini key was refused).' }, 502);
   }
-  if (!res.ok) {
-    console.error('gemini error', res.status, detail.slice(0, 500));
+  if (!win && !lastStatus) return json({ error: 'upstream', reason: detail.slice(0, 200), message: 'Hustl AI is busy right now. Try again in a minute.' }, 502);
+  if (!win) {
+    console.error('gemini error', lastStatus, detail.slice(0, 500));
     // Google's own short reason (status + message; never includes the key) helps tell "over quota" from "busy"
     let reason = '';
-    try { const e = JSON.parse(detail).error || {}; reason = `${res.status} ${e.status || ''}: ${String(e.message || '').slice(0, 300)}`; } catch { reason = String(res.status); }
-    const quota = allQuota && res.status === 429;
-    const busy = res.status === 429 || res.status === 503 || res.status === 500;
+    try { const e = JSON.parse(detail).error || {}; reason = `${lastStatus} ${e.status || ''}: ${String(e.message || '').slice(0, 300)}`; } catch { reason = String(lastStatus); }
+    const quota = allQuota && lastStatus === 429;
+    const busy = lastStatus === 429 || lastStatus === 503 || lastStatus === 500;
     return json({ error: 'upstream', reason,
       message: quota ? 'Hustl AI has reached its Google usage limit. Please try again later.'
         : busy ? 'Hustl AI is busy right now. Try again in a minute.' : 'Hustl AI had a problem answering. Please try again.' }, 502);
   }
-  const first = emit ? await readStream(res, emit) : await res.json();
+  const payload = payloads.get(used) || req_;
+  const first = await win.s.all(emit);
+  console.log(`ai: ${used} finished in ${clock() - started}ms`);
   const out = readResponse(first);
   // Connected apps: run the tools that only read, keep the rest for the person to confirm, and give the model the results.
   // Up to 3 rounds. After something has been read from an app, later tools (and deleting things in Hustl) wait for the person.
@@ -437,37 +474,118 @@ Tell me in one or two short sentences what happened.` }] };
   } catch { return json({ text: fallback, done: !r.isError, remaining }); }
 }
 
-// Gemini's answer as it is written (server-sent events): each piece of text goes to emit at once, and the pieces are put
-// back together into one ordinary answer (parts kept as sent, so thought signatures go back unchanged). If the line drops
-// part-way, what arrived is used.
-export async function readStream(res, emit) {
-  const parts = [];
-  let feedback = null, finish = null, buf = '';
+// Gemini's answer as it is written (server-sent events). first: resolves true when the first piece has arrived (false if
+// nothing came). all(emit): the whole answer as one ordinary response, once it has all arrived; each piece of text goes to
+// emit as it comes (pieces that came before are passed on at once). Parts are kept as sent, so thought signatures go back
+// unchanged. If the line drops part-way, what arrived is used. A test stand-in with no body: its JSON is the whole answer.
+export function streamOf(res) {
+  const parts = [], waiting = [];
+  let feedback = null, finish = null, buf = '', sink = null, got;
+  const first = new Promise(r => { got = r; });
+  const type = res.headers && res.headers.get ? String(res.headers.get('content-type') || '') : '';
+  if (!res.body || !res.body.getReader || /json/i.test(type)) {   // a whole answer, not a stream
+    const whole = Promise.resolve(res.json ? res.json() : {}).catch(() => ({}));
+    whole.then(d => got(!!d));
+    return { first, all: async emit => { const d = await whole; if (emit) { const t = readResponse(d).text; if (t) emit({ t }); } return d; } };
+  }
+  const say = t => (sink ? sink({ t }) : waiting.push(t));
   const take = line => {
     if (!line.startsWith('data:')) return;
     let d;
     try { d = JSON.parse(line.slice(5).trim()); } catch { return; }
+    got(true);
     if (d.promptFeedback) feedback = d.promptFeedback;
     const c = d.candidates && d.candidates[0];
     if (!c) return;
     if (c.finishReason) finish = c.finishReason;
     for (const p of (c.content && c.content.parts) || []) {
       parts.push(p);
-      if (typeof p.text === 'string' && p.text && !p.thought) emit({ t: p.text });
+      if (typeof p.text === 'string' && p.text && !p.thought) say(p.text);
     }
   };
+  const done = (async () => {
+    try {
+      const reader = res.body.getReader(), dec = new TextDecoder();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let k;
+        while ((k = buf.indexOf('\n')) >= 0) { take(buf.slice(0, k).replace(/\r$/, '')); buf = buf.slice(k + 1); }
+      }
+      if (buf.trim()) take(buf.trim());
+    } catch (e) { console.error('gemini stream cut', e && e.message); }
+    got(false);
+    return { candidates: parts.length || finish ? [{ content: { role: 'model', parts }, ...(finish ? { finishReason: finish } : {}) }] : [], ...(feedback ? { promptFeedback: feedback } : {}) };
+  })();
+  return {
+    first,
+    all: emit => { sink = emit || (() => {}); for (const t of waiting.splice(0)) sink({ t }); return done; },
+  };
+}
+export async function readStream(res, emit) { return streamOf(res).all(emit); }
+
+// Live voice (2.29): the phone talks to Gemini Live itself (sound both ways, so it hears you and answers at once, and you
+// can talk over it). This hands it a one-use pass for one conversation, made with the server's key (which never leaves
+// here) and locked to Hustl's model, instructions and actions. The conversation counts as one Hustl AI message.
+// POST { op: 'live', context } → { token, setup, model, minutes } | { error, message }
+export const LIVE_MODEL = 'gemini-live-1', LIVE_VOICE = 'Kore', LIVE_MINUTES = 15;
+export const LIVE_NOTE = [
+  '',
+  'This is a live voice call: they hear you speak, and you hear them. Talk naturally and briefly, like a friend on a call:',
+  'usually one or two short sentences, no lists, and say times and amounts the way people say them aloud.',
+  'Answer in the language they speak to you in. If they talk over you, stop and listen.',
+  'When you use a tool, say in a few words what you did once it has answered. Their lists below are from when the call',
+  'started; anything you change during the call is done once its tool answers.',
+  'The call starts with a note from the app asking you to greet them: say exactly the greeting it gives, nothing else.',
+].join('\n');
+export function liveSetup(context = {}, env = {}) {
+  const model = String(env.LIVE_MODEL || LIVE_MODEL).trim();
+  return {
+    model: model.startsWith('models/') ? model : 'models/' + model,
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: String(env.LIVE_VOICE || LIVE_VOICE).trim() } } } },
+    systemInstruction: { parts: [{ text: systemPrompt(context) + LIVE_NOTE }] },
+    tools: [{ functionDeclarations: TOOLS }],
+    inputAudioTranscription: {},
+    outputAudioTranscription: {},
+  };
+}
+async function liveToken(ctx, user, body) {
+  const adult = await ctx.isAdult(user.id);
+  if (adult === null) return json({ error: 'try_again', message: 'Hustl AI couldn’t check your account. Please try again.' }, 503);
+  if (!adult) return json({ error: 'age', message: 'Hustl AI is for people aged 18 and over. Update Hustl and confirm your age in the AI tab.' }, 403);
+  if (ctx.env.LIVE_OFF === '1') return json({ error: 'live_off', message: 'Live voice is switched off.' }, 503);
+  const limit = Number(ctx.env.DAILY_LIMIT) || 1000;
+  const count = await ctx.takeMessage(user.id, limit);
+  if (count === null) return json({ error: 'limit', message: `That’s today’s ${limit} Hustl AI messages. More tomorrow!` }, 429);
+  const setup = liveSetup(body.context || {}, ctx.env);
+  const now = (ctx.now || Date.now)();
+  const make = constraint => ctx.fetch('https://generativelanguage.googleapis.com/v1beta/auth_tokens', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ctx.env.GEMINI_API_KEY },
+    body: JSON.stringify({ uses: 1, expireTime: new Date(now + (LIVE_MINUTES + 5) * 60000).toISOString(), newSessionExpireTime: new Date(now + 60000).toISOString(), ...constraint }),
+    signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+  });
+  const t0 = (ctx.now || Date.now)();
   try {
-    const reader = res.body.getReader(), dec = new TextDecoder();
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let k;
-      while ((k = buf.indexOf('\n')) >= 0) { take(buf.slice(0, k).replace(/\r$/, '')); buf = buf.slice(k + 1); }
+    let res = await make({ bidiGenerateContentSetup: setup });
+    if (res.status === 400) {   // the full lock refused: lock only the model (the phone still sends the same setup)
+      console.error('live token (full setup) refused', (await res.text().catch(() => '')).slice(0, 400));
+      res = await make({ bidiGenerateContentSetup: { model: setup.model } });
     }
-    if (buf.trim()) take(buf.trim());
-  } catch (e) { console.error('gemini stream cut', e && e.message); }
-  return { candidates: parts.length || finish ? [{ content: { role: 'model', parts }, ...(finish ? { finishReason: finish } : {}) }] : [], ...(feedback ? { promptFeedback: feedback } : {}) };
+    const text = await res.text().catch(() => '');
+    if (!res.ok) {
+      console.error('live token failed', res.status, text.slice(0, 400));
+      return json({ error: 'live_unavailable', reason: `${res.status}`, message: 'Live voice isn’t available right now.' }, 502);
+    }
+    const data = JSON.parse(text || '{}');
+    if (!data.name) return json({ error: 'live_unavailable', message: 'Live voice isn’t available right now.' }, 502);
+    console.log(`ai: live pass made in ${(ctx.now || Date.now)() - t0}ms`);
+    return json({ token: data.name, setup, model: setup.model, minutes: LIVE_MINUTES, remaining: Math.max(0, limit - count) });
+  } catch (e) {
+    console.error('live token error', e && e.message);
+    return json({ error: 'live_unavailable', message: 'Live voice isn’t available right now.' }, 502);
+  }
 }
 
 // Settings → Connected apps → Check: can Hustl reach it, and which tools does it offer? (No Gemini, no message counted.)

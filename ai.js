@@ -13,7 +13,7 @@
   const KEEP = 60;   // messages kept on the device
 
   let H = null, session = null;
-  let log = [];      // the chat on screen: [{ role: 'user' | 'model', text, photo?: dataURL, cards?: [{ ok, label }], error?, at }]
+  let log = [], partial = '';      // the chat on screen: [{ role: 'user' | 'model', text, photo?: dataURL, cards?: [{ ok, label }], error?, at }]
   const FIRST = [{ id: 'main', name: 'General', icon: '💬' }, { id: 'study', name: 'Study', icon: '📚' }, { id: 'work', name: 'Work', icon: '💼' }, { id: 'personal', name: 'Personal', icon: '🌿' }];
   const ICONS = ['💬', '📚', '💼', '🌿', '🏠', '💪', '🍳', '✈️', '💡', '🎨', '🎮', '❤️'], CHAT_MAX = 12, NAME_MAX = 24;
   let chats = FIRST.map(c => ({ ...c })), current = 'main';
@@ -472,11 +472,11 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token },
         body: JSON.stringify({ messages: history(), context: context(), ...(pic ? { image: { mime: 'image/jpeg', data: pic.data } } : {}),
-          ...(opts.voice ? { voice: true } : {}), ...(opts.onText ? { stream: true } : {}) }),
+          ...(opts.voice ? { voice: true } : {}), stream: true }),
       });
-      // Voice mode: the answer arrives as it is written (an older server just sends it whole)
-      const streamed = opts.onText && /ndjson/.test(res.headers.get('content-type') || '');
-      const data = streamed ? await readLines(res, opts.onText) : await res.json().catch(() => ({}));
+      // The answer arrives as it is written and shows up word by word (an older server just sends it whole)
+      const streamed = /ndjson/.test(res.headers.get('content-type') || '');
+      const data = streamed ? await readLines(res, t => { partial += t; showPartial(mine); if (opts.onText) opts.onText(t); }) : await res.json().catch(() => ({}));
       const status = streamed ? Number(data.status) || 502 : res.status;
       if (status === 403 && data.error === 'age') { await checkAge(); }
       if (status < 200 || status > 299) reply = { role: 'model', error: true, text: data.message || (status === 404 ? 'Hustl AI isn’t set up yet.' : 'Hustl AI had a problem. Please try again.') };
@@ -494,7 +494,7 @@
       reply = { role: 'model', error: true, text: 'Couldn’t reach Hustl AI. Check your connection and try again.' };
     }
     reply.at = new Date().toISOString();
-    busy = false;
+    busy = false; partial = '';
     if (chats.some(c => c.id === mine)) { if (!logs.has(mine)) logs.set(mine, []); logs.get(mine).push(reply); await save(mine); }
     waiting = null;
     render({ scroll: mine === current });
@@ -522,6 +522,50 @@
     take(buf);
     return last || { status: 502, message: 'Hustl AI stopped answering. Please try again.' };
   }
+  // The answer so far, in place of the "thinking" dots
+  function showPartial(chatId) {
+    if (chatId !== current) return;
+    const li = els.log.querySelector('.ai-msg.typing');
+    if (!li) return;
+    if (!li.classList.contains('streaming')) { li.classList.add('streaming'); li.removeAttribute('aria-label'); li.replaceChildren(document.createElement('p')); }
+    li.firstChild.textContent = partial;
+    if (li.getBoundingClientRect().bottom > innerHeight - 40) li.scrollIntoView({ block: 'end' });
+  }
+  // Live voice (live.js): a one-use pass for a live conversation → { token, setup, minutes } | { problem } | { error, message }
+  async function liveToken() {
+    const why = ready();
+    if (why !== 'ok') return { problem: why };
+    try {
+      const res = await fetch(cfg.SUPABASE_URL + '/functions/v1/ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + session.access_token },
+        body: JSON.stringify({ op: 'live', context: context() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 403 && data.error === 'age') await checkAge();
+      if (typeof data.remaining === 'number') els.left.textContent = data.remaining <= 50 ? `${data.remaining} left today` : '';
+      if (!res.ok || !data.token) return { error: data.error || String(res.status), message: data.message || '' };
+      return data;
+    } catch { return { error: 'offline', message: 'Couldn’t reach Hustl AI.' }; }
+  }
+  // An action Hustl AI asked for in a live conversation → its card ({ ok, label })
+  async function doAction(a) {
+    const c = await act({ name: String(a && a.name || ''), args: a && a.args && typeof a.args === 'object' ? a.args : {} });
+    if (c.ok) H.render();
+    return c;
+  }
+  // One turn of a live conversation, kept in the main chat like a typed one
+  async function addTurn(said, answer, cards = []) {
+    said = String(said || '').trim().slice(0, 2000); answer = String(answer || '').trim().slice(0, 4000);
+    if (!said && !answer && !cards.length) return;
+    if (!logs.has('main')) logs.set('main', []);
+    const l = logs.get('main'), at = new Date().toISOString();
+    if (said) l.push({ role: 'user', text: said, at });
+    l.push({ role: 'model', text: answer || (cards.length ? 'Done.' : '…'), cards, at });
+    await save('main');
+    if (current === 'main') render({ scroll: true });
+  }
+
   // Wakes the "ai" server function (voice mode opening), so the first question doesn't wait for it to start.
   function warm() { if (cfg && cfg.SUPABASE_URL && navigator.onLine) fetch(cfg.SUPABASE_URL + '/functions/v1/ai', { method: 'OPTIONS' }).catch(() => {}); }
 
@@ -709,8 +753,8 @@
     if (busy && waiting === current) {
       const t = document.createElement('li');
       t.className = 'ai-msg bot typing';
-      t.setAttribute('aria-label', 'Hustl AI is thinking');
-      t.innerHTML = '<span></span><span></span><span></span>';
+      if (partial) { t.classList.add('streaming'); const p = document.createElement('p'); p.textContent = partial; t.appendChild(p); }
+      else { t.setAttribute('aria-label', 'Hustl AI is thinking'); t.innerHTML = '<span></span><span></span><span></span>'; }
       items.push(t);
     }
     els.log.replaceChildren(...items);
@@ -833,6 +877,6 @@
   }
 
   addEventListener('hustl:speak', () => { if (H && !$('#screen-ai').hidden) render(); });
-  window.HustlAI = { studyPhoto, send, ready, warm, confirmApp, cancelApp, usePhoto, openLens, scanBill, readBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
+  window.HustlAI = { studyPhoto, send, ready, warm, liveToken, doAction, addTurn, confirmApp, cancelApp, usePhoto, openLens, scanBill, readBill, pickChat, get log() { return log; }, get logs() { return chats.map(c => ({ ...c, log: logs.get(c.id) || [] })); }, get photo() { return photo; } };
   init();
 })();

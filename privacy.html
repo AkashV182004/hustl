@@ -35,7 +35,7 @@
 <main>
   <a class="back" href="./">← Back to Hustl</a>
   <h1>Privacy</h1>
-  <p class="muted">What Hustl stores, where it goes, who can see it, and how to delete it. Last updated 16 December 2026 (2.27).</p>
+  <p class="muted">What Hustl stores, where it goes, who can see it, and how to delete it. Last updated 17 December 2026 (2.29).</p>
 
   <section>
     <h2>In short</h2>
@@ -95,7 +95,7 @@
     <p>Hustl currently uses Gemini’s free tier. Google says it uses what is sent on the free tier to improve its products, that people may read it, and not to send sensitive, confidential or personal information. So <b>leave such things out of what you send to Hustl AI</b>. See Google’s <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API terms</a>.</p>
     <p>Google’s terms are for adults, so Hustl AI is for people aged 18 and over. It asks when you were born before you first use it; only whether you are old enough is kept.</p>
     <p>A “Search Google” button opens Google only when you tap it.</p>
-    <p><b>Voice mode</b> listens only while its screen is open, never in the background. Like the microphone buttons, it uses your phone’s own speech service (Google’s or Apple’s) to turn speech into text and its own voice to read answers aloud; Hustl never records or keeps the sound. What you say is sent to Hustl AI like a typed message.</p>
+    <p><b>Voice mode</b> listens only while its screen is open, never in the background. It is a live call with Google’s Gemini Live: while it is open, the sound from your microphone goes straight from your phone to Google, which answers in its own voice. Hustl’s server only gives your phone a one-use pass for each call; it never receives the sound. Your tasks, reminders and the other things listed above go to Google at the start of the call, as with a typed message, and what you said and its answers are written into your Hustl AI chat on your phone. Hustl never records or keeps the sound. The free-tier terms above apply to the call too. If a live call can’t start, voice mode uses your phone’s own speech service (Google’s or Apple’s) to turn speech into text, and its own voice to read answers aloud, as the microphone buttons do.</p>
     <p><b>Receipt photos</b> on spending are kept like task photos, in your private folder. “Fill in from the photo” sends that photo to Hustl AI (Google) to read the amount, shop and date; nothing is saved until you check it and tap Add expense.</p>
     <p><b>Connected apps</b> (Settings, optional): if you connect another app that has an MCP server, Hustl keeps its name, its address and, if you give one, its access key. The key is kept encrypted (in Supabase Vault), can’t be read back by anyone through the app, not even you, and is only ever sent by Hustl’s server to that app’s own address. When you ask Hustl AI for something in that app, Hustl’s server sends the app what is needed for it (for example a search, or the message you asked it to send), and what the app sends back goes to Google with your message. Tools that only read run straight away; anything that changes something in the app waits until you tap “Do it” (or say “yes” in voice mode). That app keeps what it receives under its own rules. Removing the app (or deleting your account) deletes its saved key.</p>
   </section>

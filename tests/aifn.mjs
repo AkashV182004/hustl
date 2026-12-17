@@ -1,6 +1,6 @@
 // The "ai" server function's logic (supabase/functions/ai/core.mjs) with a stand-in Gemini.
 // Run: node tests/aifn.mjs
-import { handle, buildRequest, readResponse, TOOLS, DEFAULT_MODEL, FALLBACK_MODEL, MODELS, _resting, nextPacificMidnight } from '../supabase/functions/ai/core.mjs';
+import { handle, buildRequest, readResponse, TOOLS, DEFAULT_MODEL, FALLBACK_MODEL, MODELS, _resting, nextPacificMidnight, LIVE_MODEL } from '../supabase/functions/ai/core.mjs';
 
 let failures = 0;
 const ok = (c, m) => { console.log(`${c ? '  ✓' : '  ✗'} ${m}`); if (!c) failures++; };
@@ -70,7 +70,7 @@ ok((await post(ask)).status === 401, 'not signed in → refused');
 let res = await post(ask, { authorization: 'Bearer good' });
 let data = await res.json();
 ok(res.status === 200 && data.text.includes('6 pm') && data.actions[0].name === 'add_reminder', 'signed in → answer + actions');
-ok(calls[0].url === `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_MODEL}:generateContent` && calls[0].init.headers['x-goog-api-key'] === 'test-key',
+ok(calls[0].url === `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_MODEL}:streamGenerateContent?alt=sse` && calls[0].init.headers['x-goog-api-key'] === 'test-key',
   `calls ${DEFAULT_MODEL} with the key in a header (not in the address)`);
 ok(!calls[0].url.includes('test-key'), 'the key never appears in the URL');
 ok(data.remaining === 2, 'says how many messages are left today');
@@ -253,6 +253,63 @@ console.log('\n▶ voice mode (2.28): spoken while it is written');
   res = await post({ ...ask, voice: true, stream: true }, { authorization: 'Bearer good' }, ctx({ gemini: () => broken }));
   const cut = (await res.text()).trim().split('\n').map(l => JSON.parse(l)).at(-1);
   ok(cut.done && cut.status === 200 && cut.text === 'Half an answer.', 'a connection that drops part-way: what arrived is kept');
+}
+
+console.log('\n▶ a slow model is overtaken (2.29)');
+{
+  // the main model never starts answering: after HEDGE_MS the next one is asked too, and answers
+  reset();
+  let aborted = false;
+  const hang = (url, init) => new Promise((_, no) => init.signal && init.signal.addEventListener('abort', () => { aborted = true; no(new Error('aborted')); }));
+  const t0 = Date.now();
+  const c = ctx({ env: { HEDGE_MS: '60' } });
+  c.fetch = async (url, init) => { calls.push({ url, init }); return url.includes(DEFAULT_MODEL) ? hang(url, init) : good; };
+  res = await post(ask, { authorization: 'Bearer good' }, c);
+  data = await res.json();
+  ok(res.status === 200 && data.model === FALLBACK_MODEL && Date.now() - t0 < 2000, 'main model stuck → the next one is asked after a moment and answers (no 10 s wait)');
+  ok(aborted, 'and the stuck request is dropped');
+  ok(calls.length === 2, 'only one extra request');
+}
+
+console.log('\n▶ live voice pass (2.29)');
+{
+  reset();
+  let tokenBody = null;
+  const c = ctx();
+  c.fetch = async (url, init) => { calls.push({ url, init }); tokenBody = JSON.parse(init.body); return { ok: true, status: 200, text: async () => JSON.stringify({ name: 'auth_tokens/abc123' }) }; };
+  res = await post({ op: 'live', context }, { authorization: 'Bearer good' }, c);
+  data = await res.json();
+  ok(res.status === 200 && data.token === 'auth_tokens/abc123', 'signed in → a one-use pass for a live conversation');
+  ok(calls[0].url === 'https://generativelanguage.googleapis.com/v1beta/auth_tokens' && calls[0].init.headers['x-goog-api-key'] === 'test-key' && !JSON.stringify(data).includes('test-key'), 'made with the server’s key, which never goes to the phone');
+  ok(tokenBody.uses === 1 && Date.parse(tokenBody.newSessionExpireTime) - Date.now() <= 61000 && Date.parse(tokenBody.expireTime) - Date.now() <= 21 * 60000, 'one use, must start within a minute, ends within 20 minutes');
+  const lock = tokenBody.bidiGenerateContentSetup;
+  ok(lock.model === 'models/' + LIVE_MODEL && lock.generationConfig.responseModalities[0] === 'AUDIO', `locked to ${LIVE_MODEL}, answering with its own voice`);
+  ok(lock.systemInstruction.parts[0].text.includes('live voice call') && lock.systemInstruction.parts[0].text.includes('"text":"Call mum"'), 'with Hustl’s instructions and their lists');
+  ok(lock.tools[0].functionDeclarations.some(f => f.name === 'add_task') && lock.inputAudioTranscription && lock.outputAudioTranscription, 'Hustl’s actions, and the words written down both ways');
+  ok(JSON.stringify(data.setup) === JSON.stringify(lock), 'the phone gets the same setup to send');
+  ok(counts.u1 === 1, 'the conversation counts as one message');
+
+  reset();
+  res = await post({ op: 'live', context }, { authorization: 'Bearer good' }, ctx({ adult: false }));
+  ok(res.status === 403 && !calls.length, 'under 18: no pass');
+  reset();
+  ok((await post({ op: 'live', context })).status === 401, 'signed out: no pass');
+
+  reset();
+  const c2 = ctx();
+  c2.fetch = async (url, init) => { calls.push({ url, init }); return calls.length === 1 ? { ok: false, status: 400, text: async () => '{"error":{"message":"bad field"}}' } : { ok: true, status: 200, text: async () => '{"name":"auth_tokens/x"}' }; };
+  res = await post({ op: 'live', context }, { authorization: 'Bearer good' }, c2);
+  data = await res.json();
+  ok(res.status === 200 && data.token === 'auth_tokens/x' && Object.keys(JSON.parse(calls[1].init.body).bidiGenerateContentSetup).join() === 'model', 'Google refuses the full lock → locked to the model only (the phone still sends the setup)');
+
+  reset();
+  const c3 = ctx();
+  c3.fetch = async () => ({ ok: false, status: 503, text: async () => 'down' });
+  res = await post({ op: 'live', context }, { authorization: 'Bearer good' }, c3);
+  data = await res.json();
+  ok(res.status === 502 && data.error === 'live_unavailable', 'Google down → "live voice isn’t available" (the app falls back)');
+  res = await post({ op: 'live', context }, { authorization: 'Bearer good' }, ctx({ env: { LIVE_OFF: '1' } }));
+  ok(res.status === 503 && (await res.json()).error === 'live_off', 'can be switched off with a secret');
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');

@@ -1,6 +1,7 @@
 // Supabase Edge Function "ai": Hustl AI, answered by Google Gemini.
 // Deploy:  npx supabase functions deploy ai --remote=<ref> --no-verify-jwt --use-api
-// Secrets: GEMINI_API_KEY (required), GEMINI_MODELS (optional, comma-separated order; default in core.mjs), AI_DAILY_LIMIT (optional, default 1000)
+// Secrets: GEMINI_API_KEY (required), GEMINI_MODELS (optional, comma-separated order; default in core.mjs), AI_DAILY_LIMIT (optional, default 1000),
+//          LIVE_MODEL / LIVE_VOICE (optional, live voice; defaults in core.mjs), LIVE_OFF=1 (optional, turns live voice off), AI_HEDGE_MS (optional)
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided by Supabase; the keys stay on the server.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { handle } from './core.mjs';
@@ -9,7 +10,7 @@ const env = (k: string) => Deno.env.get(k) ?? '';
 const sb = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false, autoRefreshToken: false } });
 
 Deno.serve(req => handle(req, {
-  env: { GEMINI_API_KEY: env('GEMINI_API_KEY'), GEMINI_MODELS: env('GEMINI_MODELS'), DAILY_LIMIT: env('AI_DAILY_LIMIT') },
+  env: { GEMINI_API_KEY: env('GEMINI_API_KEY'), GEMINI_MODELS: env('GEMINI_MODELS'), DAILY_LIMIT: env('AI_DAILY_LIMIT'), LIVE_MODEL: env('LIVE_MODEL'), LIVE_VOICE: env('LIVE_VOICE'), LIVE_OFF: env('LIVE_OFF'), HEDGE_MS: env('AI_HEDGE_MS') },
   fetch: (url: string, init: RequestInit) => fetch(url, init),
   async userFromToken(jwt: string) { const { data } = await sb.auth.getUser(jwt); return data?.user ?? null; },
   // has this person said they are 18 or over? null = couldn't check

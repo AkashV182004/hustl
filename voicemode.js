@@ -2,7 +2,9 @@
    tap 🎙️ in the AI tab, or press and hold the Hustl icon → Voice mode). Hustl says hello, listens, asks Hustl AI (ai.js, the same
    assistant and the same actions as the AI tab: tasks, reminders, spending…), reads the answer aloud and listens again.
    Say "stop" or "bye", or tap ✕, to finish. 2.28: answers are spoken a sentence at a time as they arrive (no waiting for the
-   whole answer), it stops listening as soon as you finish talking, and tapping the microphone while it talks cuts in. Listening uses the phone's own speech service (as voice.js does); Hustl never records
+   whole answer), it stops listening as soon as you finish talking, and tapping the microphone while it talks cuts in.
+   2.29: live voice first (live.js, Gemini Live): a real two-way call in a natural voice; just talk to cut in, and the
+   microphone button mutes. If live voice can't start here, the phone's own speech is used as before. Listening uses the phone's own speech service (as voice.js does); Hustl never records
    or keeps the sound. It listens only while this screen is open, never in the background. */
 (() => {
   'use strict';
@@ -16,7 +18,8 @@
   // Answers to "Should I go ahead?" (an action in a connected app waits for the person).
   const YES = /^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go\s+ahead|do\s+it|please\s+do|confirm|haan?|ha|sari|avunu)\b[\s\w,.!]*$/i;
   const NO = /^\s*(?:no|nope|nah|don'?t|do\s+not|cancel|stop\s+that|wait|nahi|illa|vaddu|kaadu)\b[\s\w,.!']*$/i;
-  const els = { dlg: $('#voiceMode'), orb: $('#vmOrb'), state: $('#vmState'), heard: $('#vmHeard'), reply: $('#vmReply'), mic: $('#vmMic'), close: $('#vmClose'), go: $('#vmGo') };
+  const els = { note: $('#voiceMode .vm-note'), dlg: $('#voiceMode'), orb: $('#vmOrb'), state: $('#vmState'), heard: $('#vmHeard'), reply: $('#vmReply'), mic: $('#vmMic'), close: $('#vmClose'), go: $('#vmGo') };
+  let live = null, liveOffUntil = 0, byeSaid = false, noteText = '';   // live: the live call now (live.js)
   let H = null, mode = 'off', rec = null, hush = 0, run = 0, misses = 0, greeted = false, asking = null;   // asking: { m, i } an app action waiting for yes/no   // run: changes on every open/close, so late callbacks from an old one do nothing
 
   const isOpen = () => !!(els.dlg && els.dlg.open);
@@ -212,13 +215,64 @@
   }
   async function greet(me = run) {
     greeted = true;
+    if (canLive()) return goLive(me, HELLO);
     els.reply.textContent = HELLO;
     set('speaking', 'Hi!');
     await say(HELLO);
     if (me === run) listen();
   }
+  /* ---- Live voice (live.js) ---- */
+  const liveState = { connecting: ['thinking', 'Connecting…'], listening: ['listening', 'Listening… just talk'], speaking: ['speaking', 'Speaking… talk to cut in'] };
+  function liveSet(s) {
+    const [m, text] = liveState[s] || liveState.listening;
+    set(m, live && live.muted ? 'Muted. Tap the microphone to talk.' : text);
+    els.mic.disabled = s === 'connecting';
+    els.mic.setAttribute('aria-pressed', String(!!(live && !live.muted)));
+    els.mic.setAttribute('aria-label', live && live.muted ? 'Unmute' : 'Mute');
+  }
+  async function goLive(me, greeting) {
+    els.heard.textContent = ''; els.reply.textContent = '';
+    byeSaid = false;
+    liveSet('connecting');
+    const call = await window.HustlLive.start({
+      greeting,
+      onState: s => { if (me !== run) return; if (s === 'listening' && byeSaid) return close(); liveSet(s); },
+      onHeard: t => { if (me === run) els.heard.textContent = t; },
+      onSaid: t => { if (me === run) els.reply.textContent = t; },
+      onLevel: v => { if (me === run) els.orb.style.setProperty('--lvl', v.toFixed(2)); },
+      onAction: a => window.HustlAI.doAction(a),
+      onTurn: (heard, said, cards) => {
+        if (heard || cards.length) window.HustlAI.addTurn(heard, said, cards);   // kept in the AI chat (not the hello)
+        if (heard && BYE.test(heard.replace(/[^\p{L}\s']/gu, ' '))) byeSaid = true;
+      },
+      onEnd: (why, detail) => {
+        if (me !== run) return;
+        live = null;
+        els.orb.style.removeProperty('--lvl');
+        if (why === 'failed') {
+          if (detail === 'mic') { set('idle', 'Hustl isn’t allowed to use the microphone. Allow it in your phone’s settings.'); return; }
+          console.warn('live voice failed:', detail);
+          liveOffUntil = Date.now() + 10 * 60000;   // use the phone's own speech for a while
+          if (els.note) els.note.textContent = `Live voice couldn’t start (${String(detail).slice(0, 40)}), so Hustl is using the phone’s voice for now.`;   // on this screen (a toast would be hidden behind it)
+          greet(me);
+          return;
+        }
+        if (why === 'stopped') return;
+        set('idle', why === 'timeup' ? 'That’s the end of this call. Tap the microphone to talk again.' : 'The call ended. Tap the microphone to talk again.');
+      },
+    });
+    if (me !== run) { call.stop(); return; }
+    if (!call.why && !call.over) { live = call; liveSet(mode === 'speaking' ? 'speaking' : mode === 'thinking' ? 'connecting' : 'listening'); }
+  }
+  // Connected apps run on Hustl's server, which a live call doesn't go through: with one switched on, the older way keeps them working.
+  const appsOn = () => !!(window.HustlApps && window.HustlApps.apps.some(a => a.enabled));
+  const canLive = () => !!(window.HustlLive && window.HustlLive.supported() && Date.now() > liveOffUntil && window.HustlAI && window.HustlAI.ready() === 'ok' && !appsOn());
+
   function close() {
     run++; asking = null;
+    if (els.note && noteText) els.note.textContent = noteText;
+    if (live) { const c = live; live = null; c.stop(); }
+    if (els.orb) els.orb.style.removeProperty('--lvl');
     stopListening(); quiet();
     mode = 'off';
     if (isOpen()) els.dlg.close();
@@ -228,11 +282,12 @@
     H = window.Hustl;
     await H.ready;
     if (!els.dlg) return;
+    if (els.note) noteText = els.note.textContent;
     els.close.addEventListener('click', close);
     els.dlg.addEventListener('close', () => { if (mode !== 'off') close(); });
-    if (els.orb) els.orb.addEventListener('click', () => { if (mode === 'speaking') { misses = 0; listen(); } });   // tap Hustl to cut in
-    els.mic.addEventListener('click', () => { if (mode === 'listening') { stopListening(); set('idle', 'Tap the microphone when you want to talk.'); } else { misses = 0; goButton(); if (!greeted && window.HustlAI && window.HustlAI.ready() === 'ok') greet(); else listen(); } });
-    document.addEventListener('visibilitychange', () => { if (document.hidden && isOpen()) { stopListening(); quiet(); set('idle', 'Tap the microphone when you want to talk.'); } });
+    if (els.orb) els.orb.addEventListener('click', () => { if (mode === 'speaking' && !live) { misses = 0; listen(); } });   // tap Hustl to cut in
+    els.mic.addEventListener('click', () => { if (live) { live.mute(!live.muted); liveSet(mode === 'speaking' ? 'speaking' : 'listening'); return; } if (mode === 'listening') { stopListening(); set('idle', 'Tap the microphone when you want to talk.'); } else { misses = 0; goButton(); if (!greeted && window.HustlAI && window.HustlAI.ready() === 'ok') greet(); else if (canLive()) goLive(run, null); else listen(); } });
+    document.addEventListener('visibilitychange', () => { if (document.hidden && isOpen()) { if (live) { const c = live; live = null; c.stop(); } stopListening(); quiet(); set('idle', 'Tap the microphone when you want to talk.'); } });   // never in the background
     for (const b of document.querySelectorAll('[data-voice-mode]')) b.addEventListener('click', open);
     const o = H.takeOpen && H.takeOpen('voice');
     if (o) open();

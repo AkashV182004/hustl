@@ -16,6 +16,7 @@ const until = (page, fn, arg, ms = 8000) => page.waitForFunction(fn, arg, { time
 
 // A fake speech service: recognition waits for __say(); speech "finishes" after a moment.
 const fakeSpeech = () => {
+  delete window.AudioWorkletNode;   // these checks are about the phone's own speech (live voice: tests/live29.mjs)
   window.__spoken = []; window.__listening = 0; let live = null;
   class Rec {
     start() { if (live) throw new Error('busy'); live = this; window.__listening++; window.__lang = this.lang; }

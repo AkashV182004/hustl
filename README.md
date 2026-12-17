@@ -272,6 +272,23 @@ Track what you spend each month, in rupees.
 - After `supabase-update.sql`, redeploy both functions:
   `npx supabase functions deploy push --project-ref <project-ref> --no-verify-jwt --use-api` and the same for `cal`.
 
+## Live voice, faster Hustl AI (2.29)
+
+- **Live voice** (`live.js`): voice mode is now a real call with Google's live voice model (`gemini-live-1`, Gemini Live).
+  The phone streams the microphone (16 kHz) straight to Google over a WebSocket and plays its voice (24 kHz) as it answers,
+  so it replies as soon as you stop talking, in a natural voice, and you can talk over it to cut it off. The `ai` function
+  only makes a one-use pass for each call (`POST { op: 'live', context }`, Google's ephemeral tokens), locked to Hustl's
+  model, instructions and actions; the Gemini key never leaves the server. Actions run on the phone as in the AI tab, and
+  each turn is kept in the AI chat. A call counts as one Hustl AI message and lasts up to 15 minutes. If live voice can't
+  start (an older browser, Google down, `LIVE_OFF=1`), voice mode uses the phone's own speech as before and says why.
+  Optional secrets: `LIVE_MODEL`, `LIVE_VOICE` (default Kore), `LIVE_OFF`.
+- **No more 30-second waits:** the function's logs showed answers taking 29–32 s, because a slow model had to run out its
+  whole time limit (10 s, then 14 s) before the next was tried, and a restarted function forgot which models were slow. Now
+  every model answers as a stream; if one hasn't started within a few seconds (2.5 s in voice, 4 s in the AI tab), the next
+  is asked as well and the first to start wins. Each attempt's time is written to the function's log (`ai: …`).
+- **The AI tab shows answers as they are written** instead of the thinking dots until the end.
+- Redeploy the `ai` function (no database change).
+
 ## Faster voice mode (2.28)
 
 - **Spoken as it is written** (`voicemode.js`, `ai.js`, `supabase/functions/ai/core.mjs`): voice mode asks the `ai` function for a
